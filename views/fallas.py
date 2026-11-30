@@ -78,6 +78,19 @@ def _guardar_falla(falla_id, patch) -> bool:
     return True
 
 
+def _pedir_analisis_ia(falla, maquina, metodo=None):
+    """Pide a la IA un borrador de RCA y lo deja en session_state. Devuelve el borrador o None."""
+    from database import fallas_ia
+    try:
+        with st.spinner("La IA está analizando la falla..."):
+            borrador = fallas_ia.analizar_falla(falla, maquina, st.session_state.get("fallas", []), metodo=metodo)
+    except Exception as e:
+        st.error(f"No se pudo obtener el análisis de la IA: {e}")
+        return None
+    st.session_state[f"falla_ia_{falla['id']}"] = borrador
+    return borrador
+
+
 def render_falla_detalle(falla_id):
     falla = next((f for f in st.session_state.fallas if f["id"] == falla_id), None)
     if not falla:
@@ -105,12 +118,37 @@ def render_falla_detalle(falla_id):
         if c2.button("Ishikawa (6M - Complejas)"):
             if _guardar_falla(falla_id, {"metodo_rca": "ishikawa", "estado": "En análisis"}):
                 st.rerun()
+        st.caption("¿No sabés cuál usar? La IA elige el método y te arma un borrador del análisis para que lo revises.")
+        if st.button("🤖 Analizar con IA", type="primary"):
+            borrador = _pedir_analisis_ia(falla, m)
+            if borrador and _guardar_falla(falla_id, {"metodo_rca": borrador["metodo"], "estado": "En análisis"}):
+                st.rerun()
             
     # 2. Renderizado dinámico de la estructura JSONB guardada en Supabase
     else:
         rca_data = falla.get("rca") or {}
         is_closed = falla.get("estado") == "Cerrada"
-        
+        clave_ia = f"falla_ia_{falla_id}"
+
+        # Borrador de la IA: se carga en el formulario, pero NO se guarda hasta que alguien cierre la falla
+        if not is_closed:
+            borrador = st.session_state.get(clave_ia)
+            if borrador and borrador.get("metodo") != metodo:
+                borrador = None
+            etiqueta = "🤖 Volver a sugerir con IA" if borrador else "🤖 Sugerir análisis con IA"
+            if st.button(etiqueta, help="La IA completa el análisis con los datos de la falla. Lo que escribiste en el formulario se reemplaza."):
+                if _pedir_analisis_ia(falla, m, metodo=metodo):
+                    st.rerun()
+            if borrador:
+                st.warning("Borrador sugerido por la IA: revisalo y corregilo con lo que se vio en planta antes de cerrar la falla.")
+                if borrador.get("justificacion_metodo"):
+                    st.caption(f"Por qué este método: {borrador['justificacion_metodo']}")
+                rca_data = {**rca_data, **borrador["rca"]}
+                falla = {**falla, "causa_raiz": borrador.get("causa_raiz") or falla.get("causa_raiz"),
+                         "accion": borrador.get("accion") or falla.get("accion")}
+        elif rca_data.get("asistido_ia"):
+            st.caption("🤖 Este análisis se hizo con ayuda de la IA y lo revisó una persona.")
+
         with st.form("form_rca_execution"):
             st.write(f"### Análisis mediante: {metodo.upper()}")
             
@@ -140,9 +178,12 @@ def render_falla_detalle(falla_id):
                     if not causa_raiz.strip() or not accion.strip():
                         st.error("Debe definir la causa raíz y las acciones correspondientes para el cierre.")
                     else:
+                        if st.session_state.get(clave_ia) or rca_data.get("asistido_ia"):
+                            new_rca["asistido_ia"] = True
                         patch = {"rca": new_rca, "causa_raiz": causa_raiz, "accion": accion, "estado": "Cerrada"}
                         if not _guardar_falla(falla_id, patch):
                             st.stop()
+                        st.session_state.pop(clave_ia, None)
                         st.success("Falla analizada y archivada correctamente.")
                         st.session_state.falla_abierta_id = None
                         st.rerun()
