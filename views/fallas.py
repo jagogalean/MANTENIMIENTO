@@ -136,18 +136,19 @@ def render_falla_detalle(falla_id):
             if borrador and borrador.get("metodo") != metodo:
                 borrador = None
             etiqueta = "🤖 Volver a sugerir con IA" if borrador else "🤖 Sugerir análisis con IA"
-            if st.button(etiqueta, help="La IA completa el análisis con los datos de la falla. Lo que escribiste en el formulario se reemplaza."):
+            if st.button(etiqueta, help="La IA completa el análisis con los datos de la falla y sugiere revisiones. Lo que escribiste en el formulario se reemplaza. Tarda hasta 1 minuto."):
                 if _pedir_analisis_ia(falla, m, metodo=metodo):
                     st.rerun()
             if borrador:
-                st.warning("Borrador sugerido por la IA: revisalo y corregilo con lo que se vio en planta antes de cerrar la falla.")
                 if borrador.get("justificacion_metodo"):
                     st.caption(f"Por qué este método: {borrador['justificacion_metodo']}")
+                if borrador.get("revisiones"):
+                    st.info("**Revisiones sugeridas para confirmar la causa:**\n\n"
+                            + "\n".join(f"- {ui.texto_md(r)}" for r in borrador["revisiones"]))
+                st.caption("Completé el formulario con una propuesta: ajustala con lo que vean en planta antes de cerrar la falla.")
                 rca_data = {**rca_data, **borrador["rca"]}
                 falla = {**falla, "causa_raiz": borrador.get("causa_raiz") or falla.get("causa_raiz"),
                          "accion": borrador.get("accion") or falla.get("accion")}
-        elif rca_data.get("asistido_ia"):
-            st.caption("🤖 Este análisis se hizo con ayuda de la IA y lo revisó una persona.")
 
         with st.form("form_rca_execution"):
             st.write(f"### Análisis mediante: {metodo.upper()}")
@@ -178,8 +179,6 @@ def render_falla_detalle(falla_id):
                     if not causa_raiz.strip() or not accion.strip():
                         st.error("Debe definir la causa raíz y las acciones correspondientes para el cierre.")
                     else:
-                        if st.session_state.get(clave_ia) or rca_data.get("asistido_ia"):
-                            new_rca["asistido_ia"] = True
                         patch = {"rca": new_rca, "causa_raiz": causa_raiz, "accion": accion, "estado": "Cerrada"}
                         if not _guardar_falla(falla_id, patch):
                             st.stop()

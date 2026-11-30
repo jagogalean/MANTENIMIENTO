@@ -9,8 +9,49 @@ Usa los mismos secrets que el resto de la app:
     GEMINI_MODEL   = "gemini-3.5-flash"   (opcional)
 """
 import json
+import time
 
-from database.cotizaciones_ia import _llamar_gemini, _parsear_json
+import streamlit as st
+
+from database.cotizaciones_ia import _modelos_candidatos, _parsear_json
+
+# Límite de espera: sin esto, la librería de Gemini reintenta sola durante
+# varios minutos cuando el servicio está saturado y la pantalla queda colgada.
+ESPERA_POR_INTENTO = 40   # segundos por llamada
+ESPERA_TOTAL = 75         # segundos como máximo entre todos los modelos
+
+
+def _llamar_gemini(prompt):
+    try:
+        import google.generativeai as genai
+        from google.api_core import retry as reintentos
+    except ImportError:
+        raise RuntimeError("Falta instalar 'google-generativeai' en requirements.txt.")
+    api_key = st.secrets.get("GEMINI_API_KEY", "")
+    if not api_key:
+        raise RuntimeError("Falta configurar GEMINI_API_KEY en los secrets de Streamlit.")
+    genai.configure(api_key=api_key)
+
+    inicio = time.monotonic()
+    ultimo_error = None
+    for nombre in _modelos_candidatos():
+        restante = ESPERA_TOTAL - (time.monotonic() - inicio)
+        if restante < 10:
+            break
+        limite = min(ESPERA_POR_INTENTO, restante)
+        try:
+            respuesta = genai.GenerativeModel(nombre).generate_content(
+                prompt,
+                generation_config={"response_mime_type": "application/json"},
+                request_options={"timeout": limite,
+                                 "retry": reintentos.Retry(initial=1, maximum=4, multiplier=2, timeout=limite)},
+            )
+            return respuesta.text
+        except Exception as e:  # probamos el siguiente modelo
+            ultimo_error = e
+    if ultimo_error is None or "deadline" in str(ultimo_error).lower() or "timeout" in str(ultimo_error).lower():
+        raise RuntimeError("La IA tardó demasiado en responder. Esperá un momento y probá de nuevo.")
+    raise RuntimeError(f"La IA no respondió. Último error: {ultimo_error}")
 
 METODOS = ("5porques", "ishikawa")
 CAMPOS = {
@@ -64,13 +105,15 @@ Reglas:
 - Basate SOLO en los datos de arriba. Si algo no se puede saber, planteá la hipótesis más probable y decí qué verificar en planta; no inventes mediciones, valores ni marcas.
 - Si hay fallas anteriores parecidas, tenelas en cuenta (puede ser una falla repetitiva).
 - La acción debe incluir la corrección inmediata y una medida preventiva para que no se repita.
+- Sugerí revisiones concretas para hacer en planta que permitan confirmar o descartar la causa raíz (qué mirar, medir o probar y en qué componente).
 
 Devolvé SOLO un JSON con estas claves:
 - "metodo": "5porques" o "ishikawa"
 - "justificacion_metodo": por qué ese método (1 oración)
 - "rca": si es 5porques, un objeto con "porque1".."porque5"; si es ishikawa, un objeto con "metodo", "maquina", "manoObra", "material", "medicion", "medioAmbiente" (si una categoría no aplica, poné "No aplica")
 - "causa_raiz": la causa raíz identificada
-- "accion": acción correctiva y preventiva"""
+- "accion": acción correctiva y preventiva
+- "revisiones": lista de 3 a 6 revisiones cortas para hacer en planta"""
 
     texto = _llamar_gemini(prompt)
     try:
@@ -93,8 +136,14 @@ Devolvé SOLO un JSON con estas claves:
     if not causa and not any(rca.values()):
         raise RuntimeError("La IA no devolvió un análisis utilizable. Probá de nuevo.")
 
+    revisiones = crudo.get("revisiones")
+    if isinstance(revisiones, str):
+        revisiones = [r for r in revisiones.splitlines()]
+    revisiones = [str(r).strip(" -•\t") for r in (revisiones or []) if str(r).strip(" -•\t")][:8]
+
     return {
         "metodo": elegido,
+        "revisiones": revisiones,
         "rca": rca,
         "causa_raiz": causa,
         "accion": accion,
