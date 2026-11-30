@@ -179,6 +179,9 @@ def generar_informe_rca_pdf(falla: dict, maquina: dict, rca: dict, causa_raiz: s
     historia.append(P(falla.get("descripcion")))
     if falla.get("sintomas"):
         historia += [Spacer(1, 3), P(f"Síntomas previos: {falla.get('sintomas')}", chico)]
+    original = (rca.get("descripcion_original") or "").strip()
+    if original and original != (falla.get("descripcion") or "").strip():
+        historia += [Spacer(1, 3), P(f"Reporte original: {original}", chico)]
 
     # --- 2. Impacto ---
     impacto = rca.get("impacto") or {}

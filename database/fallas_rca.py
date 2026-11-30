@@ -119,6 +119,9 @@ def normalizar_rca(falla: dict) -> dict:
         "acciones": acciones,
         "revisiones": revisiones,
         "participantes": _lista_de_dicts(crudo.get("participantes"), ("nombre", "cargo"), "nombre"),
+        # Descripción: lo que se reportó originalmente (si después se corrigió) y si ya se pasó a lenguaje técnico
+        "descripcion_original": _texto(crudo.get("descripcion_original")),
+        "descripcion_revisada": bool(crudo.get("descripcion_revisada")),
     }
 
 

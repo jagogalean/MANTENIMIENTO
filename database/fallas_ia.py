@@ -83,28 +83,125 @@ def _lista_textos(valor, maximo):
     return salida[:maximo]
 
 
-def analizar_falla(falla, maquina, fallas):
+REGLAS_DESCRIPCION = """- Redactala como un técnico de mantenimiento: nombrá el componente, el modo de falla y el efecto observado, con vocabulario técnico correcto (por ejemplo "disparo por protección térmica" en vez de "se apagó solo").
+- Mantené TODOS los hechos que informó la persona; no agregues hechos, mediciones, valores ni causas que no estén en el texto.
+- Si un dato no está, no lo inventes. No incluyas la causa raíz: solo qué se observó.
+- Máximo 4 oraciones, en tercera persona e impersonal."""
+
+
+def _datos_maquina(maquina):
+    return (f"{maquina.get('nombre') or 'sin nombre'} (código: {maquina.get('codigo') or '—'}, "
+            f"sección: {maquina.get('seccion') or '—'}, criticidad: {maquina.get('criticidad') or '—'})")
+
+
+def mejorar_descripcion(falla, maquina):
+    """Reescribe en lenguaje técnico la descripción y los síntomas de la falla.
+    Devuelve {"descripcion": str, "sintomas": str}."""
+    prompt = f"""Sos un ingeniero de mantenimiento industrial. Una persona reportó una falla con sus palabras. Reescribí el reporte en lenguaje técnico, claro y preciso.
+
+Máquina: {_datos_maquina(maquina)}
+Descripción tal como se reportó: {falla.get('descripcion') or 'sin descripción'}
+Síntomas previos tal como se reportaron: {falla.get('sintomas') or 'no informados'}
+
+Reglas:
+{REGLAS_DESCRIPCION}
+- Si no se informaron síntomas, devolvé "sintomas" vacío.
+
+Devolvé SOLO un JSON con las claves "descripcion" y "sintomas"."""
+    crudo = _json_de_la_ia(prompt)
+    descripcion = str(crudo.get("descripcion") or "").strip()
+    if not descripcion:
+        raise RuntimeError("La IA no devolvió una descripción utilizable. Probá de nuevo.")
+    return {"descripcion": descripcion, "sintomas": str(crudo.get("sintomas") or "").strip()}
+
+
+def _json_de_la_ia(prompt):
+    texto = _llamar_gemini(prompt)
+    try:
+        crudo = _parsear_json(texto)
+    except (json.JSONDecodeError, ValueError):
+        raise RuntimeError("La IA devolvió una respuesta que no se pudo interpretar. Probá de nuevo.")
+    if isinstance(crudo, list) and crudo:
+        crudo = crudo[0]
+    if not isinstance(crudo, dict):
+        raise RuntimeError("La IA devolvió una respuesta que no se pudo interpretar. Probá de nuevo.")
+    return crudo
+
+
+def _analisis_actual_como_texto(actual, causa_raiz):
+    """El análisis tal como está en pantalla (con las correcciones del equipo), para dárselo a la IA."""
+    lineas = ["Ishikawa:"]
+    lineas += [f"  - {n}: {actual['ishikawa'].get(c) or '(vacío)'}" for c, n in CATEGORIAS]
+    cat = NOMBRE_CATEGORIA.get(actual.get("causa_probable_cat") or "", "sin categoría")
+    lineas.append(f"Causa más probable ({cat}): {actual.get('causa_probable') or '(vacío)'}")
+    lineas += [f"¿Por qué? {i}: {p or '(vacío)'}" for i, p in enumerate(actual.get("porques") or [], 1)]
+    lineas.append(f"Causa raíz: {causa_raiz or '(vacío)'}")
+    if actual.get("revisiones"):
+        lineas.append("Revisiones en planta (resultado real):")
+        lineas += [f"  - {r['revision']} -> {r['resultado']}" + (f" ({r['observacion']})" if r.get("observacion") else "")
+                   for r in actual["revisiones"]]
+    if actual.get("acciones"):
+        lineas.append("Plan de acción:")
+        lineas += [f"  - {a['accion']}" + (f" [{a['responsable']}]" if a.get("responsable") else "") for a in actual["acciones"]]
+    detalle = (actual.get("impacto") or {}).get("detalle")
+    if detalle:
+        lineas.append(f"Detalle del impacto: {detalle}")
+    return "\n".join(lineas)
+
+
+def analizar_falla(falla, maquina, fallas, actual=None, causa_raiz_actual="", indicaciones="",
+                   redactar_descripcion=False):
     """
     Pide a la IA un borrador del análisis combinado (Ishikawa -> causa más
     probable -> 5 porqués -> causa raíz -> plan de acción). Devuelve:
         {"ishikawa": {6M}, "causa_probable_cat": str, "causa_probable": str,
          "porques": [5], "causa_raiz": str,
-         "acciones": [{"accion", "responsable"}], "revisiones": [str]}
+         "acciones": [{"accion", "responsable"}], "revisiones": [str],
+         "descripcion": str | None}
+
+    actual / causa_raiz_actual: el análisis como está en pantalla. Si tiene
+      contenido, la IA lo toma como base y respeta lo que el equipo corrigió
+      (sobre todo las revisiones confirmadas o descartadas).
+    indicaciones: comentarios libres del equipo para la IA.
+    redactar_descripcion: si es True, primero reescribe la descripción en
+      lenguaje técnico y hace el análisis sobre esa versión.
     Lanza RuntimeError con un mensaje claro si no se puede.
     """
     historial = _historial(fallas, falla.get("maquina_id"), falla.get("id"))
     claves_6m = ", ".join(f'"{c}" ({n})' for c, n in CATEGORIAS)
 
+    paso_descripcion = ""
+    if redactar_descripcion:
+        paso_descripcion = f"""
+ANTES DE ANALIZAR: la descripción la escribió una persona con sus palabras. Reescribila en lenguaje técnico (clave "descripcion") y hacé todo el análisis sobre esa versión técnica. Reglas para la descripción:
+{REGLAS_DESCRIPCION}
+"""
+    tiene_actual = bool(actual) and (any((actual.get("ishikawa") or {}).values()) or any(actual.get("porques") or [])
+                                     or causa_raiz_actual or actual.get("revisiones") or actual.get("acciones"))
+    bloque_actual = ""
+    if tiene_actual:
+        bloque_actual = f"""
+El equipo ya trabajó este análisis y lo corrigió. Este es el análisis ACTUAL:
+{_analisis_actual_como_texto(actual, causa_raiz_actual)}
+
+Rehacé el análisis TOMANDO COMO BASE estas correcciones: respetá lo que el equipo escribió y mejoralo o completalo. Lo que en las revisiones figura como "Confirmada" es un hecho comprobado en planta: tenelo como base. Lo que figura como "Descartada" NO puede ser la causa. Usá las observaciones de las revisiones como datos reales.
+"""
+    bloque_indicaciones = ""
+    if (indicaciones or "").strip():
+        bloque_indicaciones = f"""
+Indicaciones del equipo para este análisis (tenelas en cuenta, son datos de planta): {indicaciones.strip()}
+"""
+
     prompt = f"""Sos un ingeniero de confiabilidad con experiencia en mantenimiento industrial. Hacé un análisis de causa raíz (RCA) de esta falla.
 
-Máquina: {maquina.get('nombre') or 'sin nombre'} (código: {maquina.get('codigo') or '—'}, sección: {maquina.get('seccion') or '—'}, criticidad: {maquina.get('criticidad') or '—'})
+Máquina: {_datos_maquina(maquina)}
 Fecha de detección: {falla.get('fecha_deteccion') or 'no indicada'}
 Síntomas previos: {falla.get('sintomas') or 'no informados'}
 Descripción de la falla: {falla.get('descripcion') or 'sin descripción'}
 
 Fallas anteriores ya analizadas en esta misma máquina:
 {chr(10).join(historial) if historial else '- ninguna registrada'}
-
+{paso_descripcion}{bloque_actual}{bloque_indicaciones}
 Seguí este método, en orden:
 1. Ishikawa (6M): para cada categoría, las causas posibles de esta falla. Si una categoría no aplica, poné "No aplica".
 2. Elegí la causa MÁS PROBABLE de todo el Ishikawa y su categoría.
@@ -125,17 +222,11 @@ Devolvé SOLO un JSON con estas claves:
 - "porques": lista de exactamente 5 textos
 - "causa_raiz": la causa raíz
 - "acciones": lista de 2 a 5 objetos con "accion" y "responsable"
-- "revisiones": lista de 3 a 6 textos cortos"""
+- "revisiones": lista de 3 a 6 textos cortos (si el equipo ya hizo revisiones, sugerí solo las que falten)"""
+    if redactar_descripcion:
+        prompt += '\n- "descripcion": la descripción reescrita en lenguaje técnico'
 
-    texto = _llamar_gemini(prompt)
-    try:
-        crudo = _parsear_json(texto)
-    except (json.JSONDecodeError, ValueError):
-        raise RuntimeError("La IA devolvió una respuesta que no se pudo interpretar. Probá de nuevo.")
-    if isinstance(crudo, list) and crudo:
-        crudo = crudo[0]
-    if not isinstance(crudo, dict):
-        raise RuntimeError("La IA devolvió una respuesta que no se pudo interpretar. Probá de nuevo.")
+    crudo = _json_de_la_ia(prompt)
 
     ish = crudo.get("ishikawa") if isinstance(crudo.get("ishikawa"), dict) else {}
     ishikawa = {c: str(ish.get(c) or "").strip() for c, _ in CATEGORIAS}
@@ -161,4 +252,5 @@ Devolvé SOLO un JSON con estas claves:
         "causa_raiz": causa,
         "acciones": acciones[:6],
         "revisiones": _lista_textos(crudo.get("revisiones"), 8),
+        "descripcion": (str(crudo.get("descripcion") or "").strip() or None) if redactar_descripcion else None,
     }

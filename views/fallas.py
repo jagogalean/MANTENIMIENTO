@@ -84,14 +84,37 @@ def _guardar_falla(falla_id, patch) -> bool:
     return True
 
 
-def _pedir_analisis_ia(falla, maquina):
-    """Pide a la IA un borrador del análisis. Devuelve el borrador o None (y muestra el error)."""
+def _pedir_a_la_ia(funcion, *args, **kwargs):
+    """Llama a una función de database.fallas_ia. Devuelve el resultado o None (y muestra el error)."""
     from database import fallas_ia
     try:
-        return fallas_ia.analizar_falla(falla, maquina, st.session_state.get("fallas", []))
+        return getattr(fallas_ia, funcion)(*args, **kwargs)
     except Exception as e:
-        st.error(f"No se pudo obtener el análisis de la IA: {e}")
+        st.error(f"No se pudo obtener la respuesta de la IA: {e}")
         return None
+
+
+def _combinar_acciones(actuales, sugeridas):
+    """Plan nuevo de la IA, conservando fecha/estado/responsable de las acciones que ya estaban
+    y sin perder las que el equipo ya empezó o terminó."""
+    por_texto = {a["accion"].strip().lower(): a for a in actuales}
+    salida, usadas = [], set()
+    for a in sugeridas:
+        previa = por_texto.get(a["accion"].strip().lower())
+        if previa:
+            usadas.add(previa["accion"].strip().lower())
+            salida.append(previa)
+        else:
+            salida.append({"accion": a["accion"], "responsable": a["responsable"], "fecha": "", "estado": "Pendiente"})
+    salida += [a for a in actuales if a["estado"] != "Pendiente" and a["accion"].strip().lower() not in usadas]
+    return salida
+
+
+def _combinar_revisiones(actuales, sugeridas):
+    """Las revisiones que ya están (con su resultado) quedan; se agregan las nuevas."""
+    ya = {r["revision"].strip().lower() for r in actuales}
+    return list(actuales) + [{"revision": r, "resultado": "Pendiente", "observacion": ""}
+                             for r in sugeridas if r.strip().lower() not in ya]
 
 
 def _logo_y_empresa():
@@ -152,9 +175,7 @@ def render_falla_detalle(falla_id):
     m = dict_m.get(falla.get("maquina_id"), {})
 
     st.subheader(f"Análisis de falla: {m.get('nombre', '—')}")
-    st.info(f"**Descripción:** {ui.texto_md(falla.get('descripcion'))}\n\n"
-            + (f"**Síntomas previos:** {ui.texto_md(falla.get('sintomas'))}\n\n" if falla.get("sintomas") else "")
-            + f"**Fecha:** {ui.fecha_corta(falla.get('fecha_deteccion'))} · **Técnico:** {ui.texto_md(falla.get('tecnico') or '—')}")
+    st.caption(f"Detectada el {ui.fecha_corta(falla.get('fecha_deteccion'))}")
 
     cerrada = falla.get("estado") == "Cerrada"
     ver = st.session_state.get(f"rca_ver_{falla_id}", 0)
@@ -165,18 +186,47 @@ def render_falla_detalle(falla_id):
     # Lo que se muestra: un borrador de la IA si lo hay, si no lo guardado
     base = st.session_state.get(f"rca_base_{falla_id}") or R.normalizar_rca(falla)
     causa_base = st.session_state.get(f"rca_causa_{falla_id}", falla.get("causa_raiz") or "")
+    datos_base = st.session_state.get(f"rca_datos_{falla_id}") or {
+        c: falla.get(c) or "" for c in ("descripcion", "sintomas", "tecnico")}
+
+    # ---------- Descripción de la falla (editable) ----------
+    st.markdown("#### Descripción de la falla")
+    descripcion = st.text_area("Descripción *", value=datos_base["descripcion"], height=110, key=k("desc"),
+                               disabled=cerrada)
+    c1, c2 = st.columns(2)
+    sintomas = c1.text_input("Síntomas previos", value=datos_base["sintomas"], key=k("sint"), disabled=cerrada)
+    tecnico = c2.text_input("Técnico", value=datos_base["tecnico"], key=k("tec"), disabled=cerrada)
+    original = base.get("descripcion_original")
+    if original and original.strip() != descripcion.strip():
+        st.caption(f"Reporte original: {ui.texto_md(original)}")
+    mejorar = False
+    zona_desc = st.empty()
+    if not cerrada:
+        mejorar = st.button("🤖 Redactar en lenguaje técnico",
+                            help="La IA reescribe la descripción y los síntomas con vocabulario técnico, sin agregar "
+                                 "hechos. Después la podés corregir a mano.")
+        zona_desc = st.empty()
 
     pedir_ia = False
+    indicaciones = ""
     zona_ia = st.empty()
     if not cerrada:
+        st.markdown("#### Análisis con IA")
         vacio = not any(base["ishikawa"].values()) and not any(base["porques"]) and not causa_base
+        indicaciones = st.text_area(
+            "Indicaciones para la IA (opcional)", key=f"rca_indicaciones_{falla_id}", height=70,
+            placeholder="Ej.: al desarmar se encontró el rodamiento del lado acople trabado y la grasa quemada")
         c1, c2 = st.columns([1.3, 3], vertical_alignment="center")
-        pedir_ia = c1.button("🤖 Completar con IA" if vacio else "🤖 Volver a sugerir con IA",
+        pedir_ia = c1.button("🤖 Completar con IA" if vacio else "🤖 Rehacer con mis correcciones",
                              type="primary" if vacio else "secondary", use_container_width=True,
                              help="Completa el Ishikawa, los 5 porqués, la causa raíz, el plan de acción y las "
                                   "revisiones. No toca el impacto ni los participantes. Tarda hasta 1 minuto.")
-        c2.caption("La IA arma una propuesta con los datos de la falla y el historial de la máquina. "
-                   "Revisala y ajustala con lo que vean en planta: nada se guarda hasta que toques Guardar o Cerrar.")
+        if vacio:
+            c2.caption("Si la descripción todavía no está redactada en lenguaje técnico, la IA la corrige primero y "
+                       "analiza sobre esa versión. Nada se guarda hasta que toques Guardar o Cerrar.")
+        else:
+            c2.caption("La IA toma lo que corrigieron (el análisis en pantalla, las revisiones confirmadas o descartadas "
+                       "y las indicaciones) y rehace el análisis a partir de eso.")
         zona_ia = st.empty()
 
     # ---------- 1. Impacto ----------
@@ -276,45 +326,82 @@ def render_falla_detalle(falla_id):
         "acciones": _filas_editor(df_acc, col_acc, "accion"),
         "participantes": _filas_editor(df_par, col_par, "nombre"),
     }
+    rca["descripcion_original"] = base.get("descripcion_original", "")
+    rca["descripcion_revisada"] = base.get("descripcion_revisada", False)
     rca = R.normalizar_rca({"rca": rca})
     rca["impacto"]["costo_hora"] = costo_hora
+    datos = {"descripcion": descripcion.strip(), "sintomas": sintomas.strip(), "tecnico": tecnico.strip()}
+    falla_actual = {**falla, **datos}
 
-    # ---------- IA ----------
+    def _aplicar_borrador(nuevo_rca, nuevos_datos, nueva_causa):
+        """Carga en pantalla lo que devolvió la IA (sin guardar) y redibuja los campos."""
+        if nuevos_datos["descripcion"] != datos["descripcion"]:
+            nuevo_rca["descripcion_original"] = nuevo_rca.get("descripcion_original") or datos["descripcion"]
+            nuevo_rca["descripcion_revisada"] = True
+        st.session_state[f"rca_base_{falla_id}"] = nuevo_rca
+        st.session_state[f"rca_datos_{falla_id}"] = nuevos_datos
+        st.session_state[f"rca_causa_{falla_id}"] = nueva_causa
+        st.session_state[f"rca_ver_{falla_id}"] = ver + 1
+        st.rerun()
+
+    # ---------- IA: descripción técnica ----------
+    if mejorar:
+        if not datos["descripcion"]:
+            zona_desc.error("Escribí primero la descripción de la falla.")
+        else:
+            with zona_desc.container(), st.spinner("La IA está redactando la descripción..."):
+                res = _pedir_a_la_ia("mejorar_descripcion", falla_actual, m)
+            if res:
+                _aplicar_borrador(dict(rca), {**datos, "descripcion": res["descripcion"],
+                                              "sintomas": res["sintomas"] or datos["sintomas"]}, causa_raiz)
+
+    # ---------- IA: análisis ----------
     if pedir_ia:
-        with zona_ia.container(), st.spinner("La IA está analizando la falla..."):
-            borrador = _pedir_analisis_ia(falla, m)
-        if borrador:
-            nuevo = dict(rca)
-            nuevo.update({c: borrador[c] for c in ("ishikawa", "causa_probable_cat", "causa_probable", "porques")})
-            nuevo["acciones"] = [{"accion": a["accion"], "responsable": a["responsable"], "fecha": "", "estado": "Pendiente"}
-                                 for a in borrador["acciones"]]
-            nuevo["revisiones"] = [{"revision": r, "resultado": "Pendiente", "observacion": ""}
-                                   for r in borrador["revisiones"]]
-            st.session_state[f"rca_base_{falla_id}"] = nuevo
-            st.session_state[f"rca_causa_{falla_id}"] = borrador["causa_raiz"] or causa_raiz
-            st.session_state[f"rca_ver_{falla_id}"] = ver + 1
-            st.rerun()
+        if not datos["descripcion"]:
+            zona_ia.error("Escribí primero la descripción de la falla.")
+        else:
+            redactar = not rca.get("descripcion_revisada")
+            with zona_ia.container(), st.spinner("La IA está analizando la falla..."):
+                borrador = _pedir_a_la_ia("analizar_falla", falla_actual, m, st.session_state.get("fallas", []),
+                                          actual=rca, causa_raiz_actual=causa_raiz.strip(),
+                                          indicaciones=indicaciones, redactar_descripcion=redactar)
+            if borrador:
+                nuevo = dict(rca)
+                nuevo.update({c: borrador[c] for c in ("ishikawa", "causa_probable_cat", "causa_probable", "porques")})
+                nuevo["acciones"] = _combinar_acciones(rca["acciones"], borrador["acciones"])
+                nuevo["revisiones"] = _combinar_revisiones(rca["revisiones"], borrador["revisiones"])
+                nuevos_datos = dict(datos)
+                if borrador.get("descripcion"):
+                    nuevos_datos["descripcion"] = borrador["descripcion"]
+                _aplicar_borrador(nuevo, nuevos_datos, borrador["causa_raiz"] or causa_raiz)
 
     # ---------- Guardar / cerrar / PDF ----------
     st.divider()
     c1, c2, c3 = st.columns(3)
     if not cerrada:
         def _patch(estado):
-            return {"metodo_rca": "combinado", "rca": rca, "causa_raiz": causa_raiz.strip(),
+            guardar = dict(rca)
+            if datos["descripcion"] != (falla.get("descripcion") or "").strip():
+                # Se conserva lo que se reportó originalmente y no se vuelve a reescribir solo
+                guardar["descripcion_original"] = guardar.get("descripcion_original") or falla.get("descripcion") or ""
+                guardar["descripcion_revisada"] = True
+            return {**datos, "metodo_rca": "combinado", "rca": guardar, "causa_raiz": causa_raiz.strip(),
                     "accion": R.acciones_como_texto(rca["acciones"]), "estado": estado}
 
         def _limpiar_borrador():
-            st.session_state.pop(f"rca_base_{falla_id}", None)
-            st.session_state.pop(f"rca_causa_{falla_id}", None)
+            for clave in ("rca_base", "rca_causa", "rca_datos"):
+                st.session_state.pop(f"{clave}_{falla_id}", None)
 
         if c1.button("Guardar avance", use_container_width=True):
-            if _guardar_falla(falla_id, _patch("En análisis")):
+            if not datos["descripcion"]:
+                st.error("La descripción de la falla no puede quedar vacía.")
+            elif _guardar_falla(falla_id, _patch("En análisis")):
                 _limpiar_borrador()
                 st.toast("Análisis guardado.")
                 st.rerun()
         if c2.button("Cerrar falla", type="primary", use_container_width=True):
-            if not causa_raiz.strip() or not rca["acciones"]:
-                st.error("Para cerrar la falla definí la causa raíz y al menos una acción del plan.")
+            if not datos["descripcion"] or not causa_raiz.strip() or not rca["acciones"]:
+                st.error("Para cerrar la falla completá la descripción, la causa raíz y al menos una acción del plan.")
             elif _guardar_falla(falla_id, _patch("Cerrada")):
                 _limpiar_borrador()
                 st.session_state.falla_abierta_id = None
@@ -322,11 +409,15 @@ def render_falla_detalle(falla_id):
                 st.rerun()
     else:
         c1.success("Esta falla está cerrada.")
+        if c2.button("✏️ Reabrir para editar", use_container_width=True,
+                     help="Vuelve a dejar la falla en análisis para corregirla y cerrarla de nuevo."):
+            if _guardar_falla(falla_id, {"estado": "En análisis"}):
+                st.rerun()
 
     try:
         from database.fallas_informe import generar_informe_rca_pdf
         empresa, logo = _logo_y_empresa()
-        pdf = generar_informe_rca_pdf(falla, m, rca, causa_raiz, empresa, logo)
+        pdf = generar_informe_rca_pdf(falla_actual, m, rca, causa_raiz, empresa, logo)
         nombre = re.sub(r"[^A-Za-z0-9_-]+", "_", f"RCA_falla_{falla_id}_{m.get('nombre') or ''}").strip("_")
         c3.download_button("📄 Descargar PDF", data=pdf, file_name=f"{nombre}.pdf", mime="application/pdf",
                            use_container_width=True,
