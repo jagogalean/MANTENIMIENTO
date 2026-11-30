@@ -230,7 +230,7 @@ def render_inicio(usuario, paginas, avisos_pendientes=None):
                 if avisos_pendientes:
                     _ir_a(paginas, "ordenes", "Revisar avisos", "ini_avisos", vista_ot="avisos")
 
-        criticos = sorted([r for r in repuestos if (r.get("stock_actual") or 0) <= (r.get("stock_minimo") or 0)],
+        criticos = sorted([r for r in repuestos if ui.bajo_minimo(r)],
                           key=lambda r: (r.get("stock_actual") or 0))
         with st.container(border=True):
             st.subheader(ui.con_contador("Stock bajo mínimo", len(criticos)))

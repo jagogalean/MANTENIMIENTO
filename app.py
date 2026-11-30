@@ -182,8 +182,7 @@ fallas_abiertas = len([f for f in st.session_state.fallas if f.get("estado") != 
 venc_terceros = len([t for t in st.session_state.terceros
                      if _dias_hasta(t.get("proximoVencimiento")) is not None
                      and _dias_hasta(t.get("proximoVencimiento")) <= 30])
-stock_critico = len([r for r in st.session_state.repuestos
-                     if (r.get("stock_actual") or 0) <= (r.get("stock_minimo") or 0)])
+stock_critico = len([r for r in st.session_state.repuestos if ui.bajo_minimo(r)])
 preventivos_proximos = len([p for p in st.session_state.planes
                             if _dias_hasta(p.get("proxima_ejecucion")) is not None
                             and _dias_hasta(p.get("proxima_ejecucion")) <= 7])

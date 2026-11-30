@@ -1,5 +1,6 @@
 import streamlit as st
 from datetime import datetime
+from views import ui
 
 
 def _dias_desde(fecha_iso):
@@ -90,15 +91,19 @@ def construir_agenda_del_dia():
             "alerta": vencida
         })
 
-    # 3. Repuestos en stock crítico
-    for r in repuestos:
-        if r.get("stock_actual", 0) <= r.get("stock_minimo", 0):
-            tareas.append({
-                "prioridad": 2,
-                "categoria": "📦 Stock Crítico",
-                "texto": f"{r.get('nombre')} — stock actual {r.get('stock_actual')} (mínimo {r.get('stock_minimo')})",
-                "alerta": True
-            })
+    # 3. Repuestos bajo el mínimo: UNA sola línea con el resumen (el detalle está en Repuestos).
+    #    Solo cuentan los que tienen un mínimo definido (ver ui.bajo_minimo).
+    criticos = sorted([r for r in repuestos if ui.bajo_minimo(r)], key=lambda r: float(r.get("stock_actual") or 0))
+    if criticos:
+        sin_stock = sum(1 for r in criticos if float(r.get("stock_actual") or 0) <= 0)
+        nombres = ", ".join(str(r.get("nombre")) for r in criticos[:3]) + ("…" if len(criticos) > 3 else "")
+        tareas.append({
+            "prioridad": 2,
+            "categoria": "📦 Stock Crítico",
+            "texto": f"{len(criticos)} repuesto(s) bajo el mínimo"
+                     + (f" ({sin_stock} sin stock)" if sin_stock else "") + f": {nombres}",
+            "alerta": sin_stock > 0
+        })
 
     # 4. Vencimientos de terceros/contratos en los próximos 30 días
     for t in terceros:
