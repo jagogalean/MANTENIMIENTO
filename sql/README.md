@@ -20,6 +20,12 @@ Para guardarlas acá (una sola vez):
 
 3. Subir el archivo al repositorio.
 
+## Migraciones aplicadas
+
+| Archivo | Qué hace | Aplicada |
+|---|---|---|
+| `01_ot_expediente.sql` | Etapas de la OT, parada con fechas reales, bitácora (`ot_eventos`), cotizaciones con aprobación de gerencia (`ot_cotizaciones`), código de OT sin duplicados (`siguiente_codigo_ot`) y carpeta privada `ots` | Sí, 30/11/2026 |
+
 ## Regla a partir de ahora
 
 Cada cambio de estructura va en un archivo nuevo numerado (`01_...sql`, `02_...sql`),

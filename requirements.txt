@@ -1,4 +1,4 @@
-streamlit>=1.46
+streamlit>=1.46,<1.68   # probada con 1.67; antes de subir, reemplazar use_container_width por width
 supabase>=2.3.0
 pandas>=2.0.0
 openpyxl

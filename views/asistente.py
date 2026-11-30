@@ -37,8 +37,9 @@ def construir_agenda_del_dia():
         maquina = map_maquina.get(o.get("maquina_id"), {})
         dias_abierta = _dias_desde(o.get("fecha_inicio"))
 
-        # Backlog sin asignar: aparte, con prioridad alta si lleva 2+ días sin que nadie la tome
-        if o.get("tecnico_id") is None:
+        # Backlog sin asignar: aparte, con prioridad alta si lleva 2+ días sin que nadie la tome.
+        # Solo tiene sentido si hay técnicos cargados (si el coordinador trabaja solo, no hay backlog).
+        if o.get("tecnico_id") is None and st.session_state.get("tecnicos"):
             prioridad_backlog = 2 if (dias_abierta is not None and dias_abierta >= 2) else 1
             tareas.append({
                 "prioridad": prioridad_backlog,

@@ -12,6 +12,7 @@ from views.asistente import construir_agenda_del_dia, generar_resumen_ia
 from database.conection import get_presupuestos_cached
 from database import indicadores as I
 from database.ots_servicio import es_parada
+from database import ot_etapas as E
 
 # Categoría de la agenda -> (nombre corto, pantalla a la que lleva)
 _DESTINO = {
@@ -101,6 +102,49 @@ def _tarjeta_rutinas(paginas):
         _ir_a(paginas, "rutinas", "Ver qué se hizo", "ini_rutinas")
 
 
+def _abrir_ot(paginas, codigo, key):
+    if paginas.get("ordenes") is None:
+        return
+    if st.button("Abrir", key=key, use_container_width=True):
+        st.session_state["ot_sel_codigo"] = codigo
+        st.session_state["ots_vista"] = "Órdenes"
+        st.switch_page(paginas["ordenes"])
+
+
+def _tarjeta_esperando(ots, mapa_maq, paginas, ahora):
+    """Lo que depende de otros: proveedores, gerencia, compras. Ordenado por promesas vencidas y días."""
+    hoy = ahora.date()
+    esperando = [o for o in ots if E.etapa_de(o) in E.DE_ESPERA]
+    if not esperando:
+        return
+    esperando.sort(key=lambda o: (not E.promesa_vencida(o, hoy), -E.dias_en_etapa(o, ahora)))
+    vencidas = len([o for o in esperando if E.promesa_vencida(o, hoy)])
+    with st.container(border=True):
+        st.subheader(ui.con_contador("Esperando a otros", len(esperando)))
+        if vencidas:
+            st.caption(f":red[{vencidas} con la fecha prometida vencida]")
+        for o in esperando[:8]:
+            maquina = mapa_maq.get(o.get("maquina_id"), {}).get("nombre", "Máquina")
+            promesa = ""
+            if o.get("fecha_prometida"):
+                color = "red" if E.promesa_vencida(o, hoy) else "gray"
+                promesa = f" :{color}-badge[prometido {ui.fecha_corta(o['fecha_prometida'])}]"
+            c_txt, c_btn = st.columns([5, 1.1], vertical_alignment="center")
+            c_txt.markdown(f"**{ui.texto_md(o.get('esperando_a') or '—')}** · {E.NOMBRE[E.etapa_de(o)]} hace "
+                           f"{E.dias_en_etapa(o, ahora)} d{promesa}  \n:gray[{o.get('codigo')} · {ui.texto_md(maquina)}]")
+            with c_btn:
+                _abrir_ot(paginas, o.get("codigo"), f"ini_esp_{o.get('id')}")
+        if len(esperando) > 8:
+            st.caption(f"Y {len(esperando) - 8} más en Órdenes de trabajo → «Esperando a otros».")
+
+
+def _tarjeta_aprobaciones(usuario):
+    from views.ot_expediente import render_aprobaciones
+    with st.container(border=True):
+        st.subheader("Cotizaciones para aprobar")
+        render_aprobaciones(usuario)
+
+
 def render_inicio(usuario, paginas, avisos_pendientes=None):
     ahora = ui.ahora()
     hoy = ahora.date()
@@ -124,20 +168,33 @@ def render_inicio(usuario, paginas, avisos_pendientes=None):
             with b2:
                 if paginas.get("ordenes") is not None and st.button("+ Nueva OT", type="primary",
                                                                     use_container_width=True, key="ini_nueva_ot"):
-                    st.session_state["ots_abrir_nueva"] = True
-                    st.switch_page(paginas["ordenes"])
+                    from views.ots import dialogo_nueva_ot
+                    dialogo_nueva_ot(usuario)
+
+    mensaje = st.session_state.pop("ots_mensaje", None)
+    if mensaje:
+        st.toast(mensaje, icon=":material/check_circle:")
 
     abiertas = [o for o in ots if o.get("estado") != "Completada"]
+    hay_tecnicos = bool(st.session_state.get("tecnicos"))
 
     # --- 1. Máquinas paradas ---------------------------------------------------
-    paradas = [o for o in abiertas if es_parada(o)]
+    paradas = [o for o in ots if E.esta_abierta(o) and es_parada(o)]
     if paradas:
         detalle = " · ".join(
             f"{mapa_maq.get(o.get('maquina_id'), {}).get('nombre', 'Máquina')} "
-            f"({o.get('codigo')}, {_texto_antiguedad(_horas(o.get('fecha_inicio'), ahora))})"
+            f"({o.get('codigo')}, parada hace {E.horas_parada_corriendo(o, ahora):.0f} h)"
             for o in paradas[:4]
         )
         st.error(f"**{len(paradas)} máquina(s) parada(s).** {detalle}", icon=":material/warning:")
+
+    # --- 1b. Gerencia: cotizaciones para aprobar ----------------------------------
+    if usuario.get("rol") == "gerente":
+        _tarjeta_aprobaciones(usuario)
+
+    # --- 1c. Coordinador: a quién estoy esperando -------------------------------
+    if es_admin:
+        _tarjeta_esperando(ots, mapa_maq, paginas, ahora)
 
     # --- 2. Indicadores del mes -----------------------------------------------
     inicio_mes = hoy.replace(day=1)
@@ -173,7 +230,10 @@ def render_inicio(usuario, paginas, avisos_pendientes=None):
     k1, k2, k3, k4 = st.columns(4)
     with k1, st.container(border=True):
         st.metric("OTs abiertas", len(abiertas))
-        st.caption(f"{len(bloqueadas)} bloqueadas · {len(sin_asignar)} sin asignar")
+        if hay_tecnicos:
+            st.caption(f"{len(bloqueadas)} bloqueadas · {len(sin_asignar)} sin asignar")
+        else:
+            st.caption(f"{len([o for o in ots if E.etapa_de(o) in E.DE_ESPERA])} esperando a otros")
     with k2, st.container(border=True):
         st.metric("Preventivos vencidos", len(vencidos))
         st.caption(f"{len(proximos)} más vencen en 7 días")

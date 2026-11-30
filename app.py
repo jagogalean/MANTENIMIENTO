@@ -17,7 +17,8 @@ from views.maquinas import render_maquinas
 from views.fallas import render_fallas
 from views.checklists import render_checklists
 from views.terceros import render_terceros
-from views.ots import render_ots
+from views.ots import render_ots, dialogo_nueva_ot
+from database import ot_etapas as E
 from views.repuestos import render_repuestos
 from views.tecnicos import render_tecnicos
 from views.planes import render_planes
@@ -211,9 +212,13 @@ stock_critico = len([r for r in st.session_state.repuestos if ui.bajo_minimo(r)]
 preventivos_proximos = len([p for p in st.session_state.planes
                             if _dias_hasta(p.get("proxima_ejecucion")) is not None
                             and _dias_hasta(p.get("proxima_ejecucion")) <= 7])
+# Sin técnicos cargados (el coordinador trabaja solo) no existe el «backlog sin asignar».
+_hay_tecnicos = bool(st.session_state.tecnicos)
 backlog_sin_asignar = len([o for o in st.session_state.ots
-                           if o.get("tecnico_id") is None and o.get("estado") != "Completada"])
-ots_bloqueadas = len([o for o in st.session_state.ots if o.get("estado") == "Bloqueada"])
+                           if o.get("tecnico_id") is None and o.get("estado") != "Completada"]) if _hay_tecnicos else 0
+_hoy = ui.hoy()
+ots_urgentes = len([o for o in st.session_state.ots
+                    if E.esta_abierta(o) and (o.get("maquina_parada") or E.promesa_vencida(o, _hoy))])
 
 avisos_pendientes_lista = None
 if rol == "admin":
@@ -330,7 +335,7 @@ def P(funcion, titulo, icono, ruta, default=False):
 
 
 p_inicio = P(pagina_inicio, "Inicio", ":material/home:", "inicio", default=not desde_qr_checklist)
-p_ots = P(pagina_ots, ui.con_contador("Órdenes de trabajo", backlog_sin_asignar + ots_bloqueadas + avisos_qr_pendientes),
+p_ots = P(pagina_ots, ui.con_contador("Órdenes de trabajo", ots_urgentes + backlog_sin_asignar + avisos_qr_pendientes),
           ":material/build:", "ordenes")
 p_preventivo = P(pagina_preventivo, ui.con_contador("Preventivo", preventivos_proximos), ":material/event_repeat:", "preventivo")
 p_rutinas = P(pagina_rutinas, "Rutinas del operador", ":material/fact_check:", "rutinas")
@@ -434,6 +439,11 @@ _lista_paginas = [p for grupo in paginas.values() for p in grupo] if isinstance(
 MAPA_PAGINAS = {p.url_path: p for p in _lista_paginas}
 navegacion = st.navigation(paginas)
 
+# Después de crear una OT desde cualquier pantalla, se abre su expediente.
+if st.session_state.pop("ir_a_ots", False) and "ordenes" in MAPA_PAGINAS:
+    st.session_state["ots_vista"] = "Órdenes"
+    st.switch_page(MAPA_PAGINAS["ordenes"])
+
 # ============================================================
 # BARRA LATERAL: usuario y cierre de sesión (debajo del menú)
 # ============================================================
@@ -443,6 +453,10 @@ NOMBRE_ROL = {
     "planificacion": "Coordinador de producción", "ventas": "Ventas",
 }
 with st.sidebar:
+    if rol == "admin" and st.session_state.maquinas:
+        if st.button("Nueva OT", icon=":material/add:", type="primary", use_container_width=True, key="sb_nueva_ot",
+                     help="Registrá una falla o un trabajo en segundos, desde cualquier pantalla."):
+            dialogo_nueva_ot(usuario)
     st.divider()
     st.markdown(f"**{usuario.get('nombre') or 'Usuario'}**")
     st.caption(" + ".join(NOMBRE_ROL.get(r, r) for r in roles) + " · Mantenimiento Vitopel")
