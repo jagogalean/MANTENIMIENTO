@@ -40,7 +40,23 @@ def get_fallas():
     return response.data
 
 def insert_falla(data: dict):
-    response = supabase.table("fallas").insert(data).execute()
+    """Inserta una falla. Si la tabla 'fallas' de Supabase no tiene alguna de
+    las columnas enviadas (error PGRST204), la quita y reintenta, para que un
+    esquema desactualizado no impida registrar la falla."""
+    import re
+    payload = dict(data)
+    for _ in range(len(payload)):
+        try:
+            response = supabase.table("fallas").insert(payload).execute()
+            return response.data
+        except Exception as e:
+            texto = str(getattr(e, "message", "") or e)
+            m = re.search(r"Could not find the '([^']+)' column", texto)
+            if getattr(e, "code", None) == "PGRST204" and m and m.group(1) in payload:
+                payload.pop(m.group(1))
+                continue
+            raise
+    response = supabase.table("fallas").insert(payload).execute()
     return response.data
 
 def update_falla(falla_id: str, patch: dict):

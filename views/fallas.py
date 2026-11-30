@@ -28,14 +28,20 @@ def render_fallas():
                 if maquina_id is None or not descripcion.strip():
                     st.error("Elegí la máquina y describí la falla.")
                 else:
-                    insert_falla({
-                        "maquina_id": maquina_id, "fecha_deteccion": fecha.strftime("%Y-%m-%d"), "tecnico": tecnico,
-                        "sintomas": sintomas, "descripcion": descripcion, "estado": "Abierta",
-                        "metodo_rca": None, "rca": {}, "causa_raiz": "", "accion": ""
-                    })
-                    st.session_state.fallas = get_fallas()
-                    st.success("Falla registrada.")
-                    st.rerun()
+                    try:
+                        insert_falla({
+                            "maquina_id": maquina_id, "fecha_deteccion": fecha.strftime("%Y-%m-%d"), "tecnico": tecnico,
+                            "sintomas": sintomas, "descripcion": descripcion, "estado": "Abierta",
+                            "metodo_rca": None, "rca": {}, "causa_raiz": "", "accion": ""
+                        })
+                    except Exception as e:
+                        detalle = getattr(e, "message", None) or str(e)
+                        codigo = getattr(e, "code", None)
+                        st.error(f"No se pudo registrar la falla: {detalle}" + (f" (código {codigo})" if codigo else ""))
+                    else:
+                        st.session_state.fallas = get_fallas()
+                        st.success("Falla registrada.")
+                        st.rerun()
 
     fallas = st.session_state.fallas
     if not fallas:
