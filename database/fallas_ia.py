@@ -1,5 +1,6 @@
 """
-Análisis de causa raíz (RCA) asistido por IA (Gemini) para el módulo Fallas.
+Análisis de causa raíz (RCA) asistido por IA (Gemini) para el módulo Fallas
+(análisis combinado: Ishikawa -> causa más probable -> 5 porqués).
 
 Lo que devuelve la IA es siempre un BORRADOR: se carga en el formulario y una
 persona lo revisa y corrige antes de cerrar la falla. Nada se guarda solo.
@@ -53,11 +54,7 @@ def _llamar_gemini(prompt):
         raise RuntimeError("La IA tardó demasiado en responder. Esperá un momento y probá de nuevo.")
     raise RuntimeError(f"La IA no respondió. Último error: {ultimo_error}")
 
-METODOS = ("5porques", "ishikawa")
-CAMPOS = {
-    "5porques": ("porque1", "porque2", "porque3", "porque4", "porque5"),
-    "ishikawa": ("metodo", "maquina", "manoObra", "material", "medicion", "medioAmbiente"),
-}
+from database.fallas_rca import CATEGORIAS, NOMBRE_CATEGORIA
 
 
 def _historial(fallas, maquina_id, falla_id, maximo=5):
@@ -73,20 +70,30 @@ def _historial(fallas, maquina_id, falla_id, maximo=5):
     ]
 
 
-def analizar_falla(falla, maquina, fallas, metodo=None):
+def _lista_textos(valor, maximo):
+    if isinstance(valor, str):
+        valor = valor.splitlines()
+    salida = []
+    for v in valor or []:
+        if isinstance(v, dict):
+            v = v.get("accion") or v.get("revision") or ""
+        t = str(v).strip(" -•\t")
+        if t:
+            salida.append(t)
+    return salida[:maximo]
+
+
+def analizar_falla(falla, maquina, fallas):
     """
-    Pide a la IA un borrador de RCA. Si `metodo` es None, la IA elige entre
-    5 porqués e Ishikawa. Devuelve:
-        {"metodo": "5porques"|"ishikawa", "rca": {...}, "causa_raiz": str,
-         "accion": str, "justificacion_metodo": str}
+    Pide a la IA un borrador del análisis combinado (Ishikawa -> causa más
+    probable -> 5 porqués -> causa raíz -> plan de acción). Devuelve:
+        {"ishikawa": {6M}, "causa_probable_cat": str, "causa_probable": str,
+         "porques": [5], "causa_raiz": str,
+         "acciones": [{"accion", "responsable"}], "revisiones": [str]}
     Lanza RuntimeError con un mensaje claro si no se puede.
     """
     historial = _historial(fallas, falla.get("maquina_id"), falla.get("id"))
-    if metodo in METODOS:
-        instruccion_metodo = f'Usá el método "{metodo}".'
-    else:
-        instruccion_metodo = ('Elegí el método más adecuado: "5porques" si la falla parece tener una cadena causal '
-                              'directa y simple, o "ishikawa" si es compleja o con varias causas posibles.')
+    claves_6m = ", ".join(f'"{c}" ({n})' for c, n in CATEGORIAS)
 
     prompt = f"""Sos un ingeniero de confiabilidad con experiencia en mantenimiento industrial. Hacé un análisis de causa raíz (RCA) de esta falla.
 
@@ -98,22 +105,27 @@ Descripción de la falla: {falla.get('descripcion') or 'sin descripción'}
 Fallas anteriores ya analizadas en esta misma máquina:
 {chr(10).join(historial) if historial else '- ninguna registrada'}
 
-{instruccion_metodo}
+Seguí este método, en orden:
+1. Ishikawa (6M): para cada categoría, las causas posibles de esta falla. Si una categoría no aplica, poné "No aplica".
+2. Elegí la causa MÁS PROBABLE de todo el Ishikawa y su categoría.
+3. 5 porqués: partiendo de esa causa más probable, preguntá "¿por qué?" cinco veces hasta llegar a la causa raíz.
+4. Causa raíz: la conclusión del paso 3.
+5. Plan de acción: acciones concretas (corrección inmediata y medidas preventivas para que no se repita), cada una con el área o puesto responsable sugerido (por ejemplo "Mantenimiento mecánico", "Producción", "Mantenimiento eléctrico"). NO inventes nombres de personas.
+6. Revisiones: qué mirar, medir o probar en planta, y en qué componente, para confirmar o descartar la causa raíz.
 
 Reglas:
-- Escribí en español claro y concreto, frases cortas (máximo 2 oraciones por campo).
-- Basate SOLO en los datos de arriba. Si algo no se puede saber, planteá la hipótesis más probable y decí qué verificar en planta; no inventes mediciones, valores ni marcas.
+- Español claro y concreto, frases cortas (máximo 2 oraciones por campo).
+- Basate SOLO en los datos de arriba. Si algo no se puede saber, planteá la hipótesis más probable; no inventes mediciones, valores ni marcas.
 - Si hay fallas anteriores parecidas, tenelas en cuenta (puede ser una falla repetitiva).
-- La acción debe incluir la corrección inmediata y una medida preventiva para que no se repita.
-- Sugerí revisiones concretas para hacer en planta que permitan confirmar o descartar la causa raíz (qué mirar, medir o probar y en qué componente).
 
 Devolvé SOLO un JSON con estas claves:
-- "metodo": "5porques" o "ishikawa"
-- "justificacion_metodo": por qué ese método (1 oración)
-- "rca": si es 5porques, un objeto con "porque1".."porque5"; si es ishikawa, un objeto con "metodo", "maquina", "manoObra", "material", "medicion", "medioAmbiente" (si una categoría no aplica, poné "No aplica")
-- "causa_raiz": la causa raíz identificada
-- "accion": acción correctiva y preventiva
-- "revisiones": lista de 3 a 6 revisiones cortas para hacer en planta"""
+- "ishikawa": objeto con las claves {claves_6m}
+- "causa_probable_cat": la clave de la categoría elegida (una de: {", ".join(c for c, _ in CATEGORIAS)})
+- "causa_probable": la causa más probable, en una frase
+- "porques": lista de exactamente 5 textos
+- "causa_raiz": la causa raíz
+- "acciones": lista de 2 a 5 objetos con "accion" y "responsable"
+- "revisiones": lista de 3 a 6 textos cortos"""
 
     texto = _llamar_gemini(prompt)
     try:
@@ -125,27 +137,28 @@ Devolvé SOLO un JSON con estas claves:
     if not isinstance(crudo, dict):
         raise RuntimeError("La IA devolvió una respuesta que no se pudo interpretar. Probá de nuevo.")
 
-    elegido = metodo if metodo in METODOS else crudo.get("metodo")
-    if elegido not in METODOS:
-        elegido = "5porques"
-    rca_crudo = crudo.get("rca") if isinstance(crudo.get("rca"), dict) else {}
-    rca = {c: str(rca_crudo.get(c) or "").strip() for c in CAMPOS[elegido]}
+    ish = crudo.get("ishikawa") if isinstance(crudo.get("ishikawa"), dict) else {}
+    ishikawa = {c: str(ish.get(c) or "").strip() for c, _ in CATEGORIAS}
+    porques = (_lista_textos(crudo.get("porques"), 5) + [""] * 5)[:5]
+    cat = str(crudo.get("causa_probable_cat") or "").strip()
+
+    acciones = []
+    for a in crudo.get("acciones") or []:
+        if isinstance(a, dict) and str(a.get("accion") or "").strip():
+            acciones.append({"accion": str(a["accion"]).strip(), "responsable": str(a.get("responsable") or "").strip()})
+        elif isinstance(a, str) and a.strip():
+            acciones.append({"accion": a.strip(), "responsable": ""})
 
     causa = str(crudo.get("causa_raiz") or "").strip()
-    accion = str(crudo.get("accion") or "").strip()
-    if not causa and not any(rca.values()):
+    if not causa and not any(ishikawa.values()) and not any(porques):
         raise RuntimeError("La IA no devolvió un análisis utilizable. Probá de nuevo.")
 
-    revisiones = crudo.get("revisiones")
-    if isinstance(revisiones, str):
-        revisiones = [r for r in revisiones.splitlines()]
-    revisiones = [str(r).strip(" -•\t") for r in (revisiones or []) if str(r).strip(" -•\t")][:8]
-
     return {
-        "metodo": elegido,
-        "revisiones": revisiones,
-        "rca": rca,
+        "ishikawa": ishikawa,
+        "causa_probable_cat": cat if cat in NOMBRE_CATEGORIA else "",
+        "causa_probable": str(crudo.get("causa_probable") or "").strip(),
+        "porques": porques,
         "causa_raiz": causa,
-        "accion": accion,
-        "justificacion_metodo": str(crudo.get("justificacion_metodo") or "").strip(),
+        "acciones": acciones[:6],
+        "revisiones": _lista_textos(crudo.get("revisiones"), 8),
     }
