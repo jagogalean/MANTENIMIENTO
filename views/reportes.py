@@ -3,8 +3,8 @@ from views import ui
 import pandas as pd
 import base64
 from io import BytesIO
-from datetime import datetime
-from views.dashboard import calcular_kpis_industriales
+from datetime import datetime, timedelta
+from database import indicadores as I
 from database.conection import guardar_configuracion_empresa
 
 
@@ -38,7 +38,7 @@ def generar_pdf_maquinas(maquinas, nombre_empresa="", logo_bytes=None):
     if nombre_empresa:
         story.append(Paragraph(nombre_empresa, titulo_style))
     story.append(Paragraph("Listado de Máquinas y Criticidad", styles["Heading2"]))
-    story.append(Paragraph(f"Generado el {datetime.now().strftime('%d/%m/%Y %H:%M')}", subtitulo_style))
+    story.append(Paragraph(f"Generado el {ui.ahora().strftime('%d/%m/%Y %H:%M')}", subtitulo_style))
     story.append(Spacer(1, 16))
 
     orden_crit = {"A": 0, "B": 1, "C": 2}
@@ -88,33 +88,13 @@ def generar_pdf_maquinas(maquinas, nombre_empresa="", logo_bytes=None):
 
 
 def _construir_costos_por_maquina(ots, maquinas, ot_repuestos, repuestos):
-    """Costo total (mano de obra + repuestos consumidos) agrupado por máquina."""
-    map_maquina = {m["id"]: m["nombre"] for m in maquinas}
-    map_repuesto_costo = {r["id"]: r.get("costo_unitario", 0) for r in repuestos}
-
-    costo_repuestos_por_ot = {}
-    for orr in ot_repuestos:
-        ot_id = orr.get("ot_id")
-        costo = orr.get("cantidad_usada", 0) * map_repuesto_costo.get(orr.get("repuesto_id"), 0)
-        costo_repuestos_por_ot[ot_id] = costo_repuestos_por_ot.get(ot_id, 0) + costo
-
-    filas = {}
-    for o in ots:
-        m_nombre = map_maquina.get(o.get("maquina_id"), "Desconocida")
-        costo_mo = o.get("costo_mano_obra", 0) or 0
-        costo_rep = costo_repuestos_por_ot.get(o.get("id"), 0)
-        horas_paro = o.get("horas_paro", 0) or 0
-
-        if m_nombre not in filas:
-            filas[m_nombre] = {"Máquina": m_nombre, "OTs": 0, "Costo Mano de Obra": 0, "Costo Repuestos": 0, "Costo Total": 0, "Horas de Paro": 0}
-
-        filas[m_nombre]["OTs"] += 1
-        filas[m_nombre]["Costo Mano de Obra"] += costo_mo
-        filas[m_nombre]["Costo Repuestos"] += costo_rep
-        filas[m_nombre]["Costo Total"] += costo_mo + costo_rep
-        filas[m_nombre]["Horas de Paro"] += horas_paro
-
-    return sorted(filas.values(), key=lambda x: x["Costo Total"], reverse=True)
+    """Costo de mantenimiento por máquina (mano de obra + repuestos + terceros), con la definición
+    única de database/indicadores.py. El lucro cesante va en su propia columna."""
+    return [{
+        "Máquina": f["nombre"], "OTs": f["ots"], "Costo Mano de Obra": f["mano_obra"], "Costo Repuestos": f["repuestos"],
+        "Costo Terceros": f["terceros"], "Costo Total": f["total"], "Lucro Cesante": f["lucro_cesante"],
+        "Horas de Paro": f["horas_paro"],
+    } for f in I.costos_por_maquina(maquinas, ots, ot_repuestos, repuestos)]
 
 
 def construir_hojas_reporte(maquinas, fallas, ots, repuestos, terceros, planes, kpis):
@@ -123,12 +103,15 @@ def construir_hojas_reporte(maquinas, fallas, ots, repuestos, terceros, planes, 
     map_maquina = {m["id"]: m["nombre"] for m in maquinas}
 
     resumen = pd.DataFrame([{
-        "Fecha del Reporte": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "Fecha del Reporte": ui.ahora().strftime("%Y-%m-%d %H:%M"),
         "Máquinas Registradas": len(maquinas),
+        "Período de los indicadores": kpis["periodo"],
         "Disponibilidad (%)": kpis["disponibilidad"],
         "MTTR (hrs)": kpis["mttr"],
         "MTBF (hrs)": kpis["mtbf"],
-        "Horas de Paro Totales": kpis["horas_paro"],
+        "Tiempo medio de resolución (hrs)": kpis["tiempo_resolucion"],
+        "Horas de Paro": kpis["horas_paro"],
+        "Fallas (correctivas)": kpis["fallas"],
         "Fallas Abiertas": len([f for f in fallas if f.get("estado") != "Cerrada"]),
         "Repuestos Críticos": len([r for r in repuestos if ui.bajo_minimo(r)])
     }])
@@ -164,7 +147,7 @@ def construir_hojas_reporte(maquinas, fallas, ots, repuestos, terceros, planes, 
     } for r in repuestos]
     inventario = pd.DataFrame(inventario_rows if inventario_rows else [{"Info": "Sin repuestos cargados"}])
 
-    hoy = datetime.now().date()
+    hoy = ui.ahora().date()
     actividades_por_plan = {}
     for a in st.session_state.get("plan_actividades", []):
         actividades_por_plan.setdefault(a.get("plan_id"), []).append(a.get("actividad"))
@@ -221,7 +204,7 @@ def generar_excel_reporte(hojas: dict, nombre_empresa="", logo_bytes=None):
                     ws["C1"].font = Font(size=16, bold=True)
                 ws["C2"] = "Reporte de Mantenimiento"
                 ws["C2"].font = Font(size=12, bold=True)
-                ws["C3"] = f"Generado el {datetime.now().strftime('%d/%m/%Y %H:%M')}"
+                ws["C3"] = f"Generado el {ui.ahora().strftime('%d/%m/%Y %H:%M')}"
                 if logo_bytes:
                     img_buf = BytesIO(logo_bytes)
                     xl_img = XLImage(img_buf)
@@ -243,7 +226,10 @@ def render_reportes():
     terceros = st.session_state.get("terceros", [])
     planes = st.session_state.get("planes", [])
 
-    kpis = calcular_kpis_industriales(maquinas, fallas, ots)
+    # Indicadores del año en curso hasta hoy (no de toda la historia): ver database/indicadores.py
+    hoy = ui.hoy()
+    kpis = I.kpis_periodo(maquinas, ots, hoy.replace(month=1, day=1), hoy + timedelta(days=1))
+    kpis["periodo"] = f"01/01/{hoy.year} al {hoy:%d/%m/%Y}"
     config_actual = st.session_state.get("config_empresa", {}) or {}
 
     # El membrete (nombre y logo de la empresa) solo lo cambia el coordinador.
@@ -271,11 +257,14 @@ def render_reportes():
 
     hojas = construir_hojas_reporte(maquinas, fallas, ots, repuestos, terceros, planes, kpis)
 
+    def _valor(v, sufijo):
+        return "—" if v is None else f"{v:.1f} {sufijo}"
+    st.caption(f"Indicadores del {kpis['periodo']}. MTBF y MTTR aparecen cuando hay OTs correctivas con la parada cargada.")
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Disponibilidad", f"{kpis['disponibilidad']}%")
-    c2.metric("MTTR", f"{kpis['mttr']} hrs")
-    c3.metric("MTBF", f"{kpis['mtbf']} hrs")
-    c4.metric("Horas de Paro Totales", f"{kpis['horas_paro']} hrs")
+    c1.metric("Disponibilidad", _valor(kpis["disponibilidad"], "%"))
+    c2.metric("MTTR", _valor(kpis["mttr"], "h"))
+    c3.metric("MTBF", _valor(kpis["mtbf"], "h"))
+    c4.metric("Horas de paro", _valor(kpis["horas_paro"], "h"))
 
     tabs = st.tabs(list(hojas.keys()))
     for tab, (nombre_hoja, df) in zip(tabs, hojas.items()):
@@ -327,7 +316,7 @@ def render_reportes():
         st.download_button(
             label="⬇️ Descargar Reporte_Mantenimiento.xlsx",
             data=buffer,
-            file_name=f"Reporte_Mantenimiento_{datetime.now().strftime('%Y%m%d')}.xlsx",
+            file_name=f"Reporte_Mantenimiento_{ui.ahora().strftime('%Y%m%d')}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         )
         st.success("✅ Excel listo para descargar.")
@@ -355,6 +344,6 @@ def render_reportes():
         st.download_button(
             label="⬇️ Descargar Listado_Maquinas.pdf",
             data=st.session_state["_pdf_preview_bytes"],
-            file_name=f"Listado_Maquinas_{datetime.now().strftime('%Y%m%d')}.pdf",
+            file_name=f"Listado_Maquinas_{ui.ahora().strftime('%Y%m%d')}.pdf",
             mime="application/pdf"
         )

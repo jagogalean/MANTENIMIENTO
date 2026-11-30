@@ -4,6 +4,7 @@ import calendar
 import pandas as pd
 from io import BytesIO
 from datetime import datetime, date, timedelta
+from views import ui
 
 MESES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio",
          "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"]
@@ -19,13 +20,11 @@ def _dias_programados_en_mes(ultima_ejecucion_str, frecuencia_dias, anio, mes):
     if not frecuencia_dias or frecuencia_dias <= 0:
         return set()
 
-    if ultima_ejecucion_str:
-        try:
-            ancla = datetime.strptime(ultima_ejecucion_str, "%Y-%m-%d").date()
-        except (TypeError, ValueError):
-            ancla = primer_dia_mes
-    else:
-        ancla = primer_dia_mes
+    # Sin fecha de referencia no se inventa ninguna: el plan no aparece hasta que tenga fecha.
+    try:
+        ancla = datetime.strptime(str(ultima_ejecucion_str)[:10], "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return set()
 
     if ancla < primer_dia_mes:
         pasos = (primer_dia_mes - ancla).days // frecuencia_dias
@@ -291,11 +290,11 @@ def render_calendario(mostrar_titulo=True):
 
     col1, col2, col3 = st.columns(3)
     maquina_sel = col1.selectbox("Máquina", opciones_maquina)
-    anio_sel = col2.number_input("Año", min_value=2020, max_value=2100, value=datetime.now().year, step=1)
+    anio_sel = col2.number_input("Año", min_value=2020, max_value=2100, value=ui.hoy().year, step=1)
     ver_anio_completo = col3.checkbox("Ver año completo", value=False)
 
     if not ver_anio_completo:
-        mes_sel = st.selectbox("Mes", list(range(1, 13)), index=datetime.now().month - 1, format_func=lambda m: MESES[m - 1])
+        mes_sel = st.selectbox("Mes", list(range(1, 13)), index=ui.hoy().month - 1, format_func=lambda m: MESES[m - 1])
 
     config_empresa = st.session_state.get("config_empresa", {}) or {}
     nombre_empresa = config_empresa.get("nombre_empresa", "") or ""

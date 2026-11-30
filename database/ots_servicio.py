@@ -179,7 +179,8 @@ def cambiar_estado(ot, nuevo_estado, motivo_bloqueo=None, extra=None, forzar=Fal
         patch["descripcion"] = f"{ot.get('descripcion') or ''}\n{nota}".strip()
     update_ot(ot.get("id"), patch)
     if recien_completada:
-        registrar_ejecucion_plan(ot)
+        fin = patch.get("fecha_fin") or ot.get("fecha_fin")
+        registrar_ejecucion_plan(ot, fecha_realizada=_a_fecha(fin))
     refrescar_ots()
     return True, f"{ot.get('codigo')} quedó en «{NOMBRE_ESTADO.get(nuevo_estado, nuevo_estado)}»."
 
@@ -202,10 +203,19 @@ def proxima_fecha_plan(plan, fecha_realizada):
     return nueva
 
 
-def registrar_ejecucion_plan(ot_o_plan, es_plan=False):
+def _a_fecha(valor):
+    try:
+        return datetime.fromisoformat(str(valor).replace("Z", "+00:00")).date()
+    except (TypeError, ValueError):
+        return None
+
+
+def registrar_ejecucion_plan(ot_o_plan, es_plan=False, fecha_realizada=None):
     """Registra la ejecución del plan y mueve su próxima fecha.
 
     Recibe una OT (usa su plan_id) o, con es_plan=True, el plan directamente.
+    fecha_realizada: el día en que de verdad se hizo (por ejemplo, la fecha de cierre
+    cargada en «Cerrar con fecha»). Si no se indica, se toma hoy.
     """
     if es_plan:
         plan = ot_o_plan
@@ -213,11 +223,11 @@ def registrar_ejecucion_plan(ot_o_plan, es_plan=False):
         plan_id = ot_o_plan.get("plan_id")
         if not plan_id:
             return False
-        planes = st.session_state.get("planes") or get_planes()
+        planes = get_planes()            # siempre de la base: la copia de la sesión puede estar vieja
         plan = next((p for p in planes if p.get("id") == plan_id), None)
     if not plan:
         return False
-    hoy = _ahora().date()
+    hoy = fecha_realizada or _ahora().date()
     nueva = proxima_fecha_plan(plan, hoy)
     insert_plan_ejecucion({
         "plan_id": plan.get("id"),

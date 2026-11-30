@@ -1,7 +1,8 @@
 import streamlit as st
 from datetime import datetime, date
-import calendar
 from database.conection import get_presupuestos_cached, guardar_presupuesto
+from database import indicadores as I
+from views import ui
 
 CATEGORIAS = ["mano_obra", "repuestos", "terceros"]
 NOMBRES_CATEGORIA = {
@@ -16,48 +17,13 @@ def _primer_dia_mes(alguna_fecha: date) -> str:
     return alguna_fecha.replace(day=1).strftime("%Y-%m-%d")
 
 
-def _mes_de_iso(fecha_iso: str):
-    """Extrae 'YYYY-MM-01' a partir de una fecha ISO guardada en una OT."""
-    try:
-        f = datetime.fromisoformat(fecha_iso.replace("Z", "+00:00"))
-        return f.strftime("%Y-%m-01")
-    except (TypeError, ValueError, AttributeError):
-        return None
-
-
 def calcular_gasto_real_por_mes(ots, ot_repuestos, repuestos):
+    """Gasto por mes (periodo 'YYYY-MM-01') y categoría, según el mes de apertura de la OT.
+
+    Usa la definición única de database/indicadores.py. El Lucro Cesante NO es gasto de
+    mantenimiento: se devuelve aparte, solo como dato de referencia.
     """
-    Recorre TODAS las OTs y arma, por mes (periodo 'YYYY-MM-01'), cuánto se
-    gastó en cada categoría. El mes se define por la fecha de inicio de la OT.
-
-    OJO: el Lucro Cesante (costo de la parada de producción) NO se incluye
-    acá a propósito — es un indicador de impacto en producción, no un gasto
-    que salga de tu presupuesto de mantenimiento. Se muestra aparte, como
-    dato de referencia, para no mezclar los dos conceptos.
-    """
-    map_costo_rep = {r["id"]: r.get("costo_unitario", 0) for r in repuestos}
-
-    costo_repuestos_por_ot = {}
-    for orr in ot_repuestos:
-        ot_id = orr.get("ot_id")
-        costo = orr.get("cantidad_usada", 0) * map_costo_rep.get(orr.get("repuesto_id"), 0)
-        costo_repuestos_por_ot[ot_id] = costo_repuestos_por_ot.get(ot_id, 0) + costo
-
-    gasto = {}  # { 'YYYY-MM-01': {'mano_obra': x, 'repuestos': x, 'terceros': x, 'lucro_cesante': x} }
-
-    for o in ots:
-        mes = _mes_de_iso(o.get("fecha_inicio"))
-        if not mes:
-            continue
-        if mes not in gasto:
-            gasto[mes] = {"mano_obra": 0, "repuestos": 0, "terceros": 0, "lucro_cesante": 0}
-
-        gasto[mes]["mano_obra"] += o.get("costo_mano_obra", 0) or 0
-        gasto[mes]["repuestos"] += costo_repuestos_por_ot.get(o.get("id"), 0)
-        gasto[mes]["terceros"] += (o.get("costo_factura_tercero", 0) or 0) + (o.get("costo_flete_logistica", 0) or 0)
-        gasto[mes]["lucro_cesante"] += o.get("costo_lucro_cesante", 0) or 0
-
-    return gasto
+    return I.gasto_por_mes(ots, ot_repuestos, repuestos)
 
 
 def _color_alerta(pct):
@@ -90,7 +56,7 @@ def render_presupuesto(usuario):
         map_presupuesto.setdefault(mes, {})[p.get("categoria")] = p.get("monto", 0)
 
     # --- SELECCIÓN DE MES A ANALIZAR ---
-    hoy = datetime.now().date()
+    hoy = ui.hoy()
     mes_actual_str = _primer_dia_mes(hoy)
 
     meses_disponibles = sorted(set(list(gasto_por_mes.keys()) + list(map_presupuesto.keys()) + [mes_actual_str]), reverse=True)

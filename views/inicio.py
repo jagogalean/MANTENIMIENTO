@@ -9,9 +9,8 @@ import streamlit as st
 
 from views import ui
 from views.asistente import construir_agenda_del_dia, generar_resumen_ia
-from views.dashboard import calcular_ranking_maquinas
-from views.presupuesto import calcular_gasto_real_por_mes
 from database.conection import get_presupuestos_cached
+from database import indicadores as I
 from database.ots_servicio import es_parada
 
 # Categoría de la agenda -> (nombre corto, pantalla a la que lleva)
@@ -160,7 +159,7 @@ def render_inicio(usuario, paginas, avisos_pendientes=None):
     base_cumpl = len(hechos_mes) + len(vencidos)
     cumplimiento = round(100 * len(hechos_mes) / base_cumpl) if base_cumpl else None
 
-    gasto_mes = calcular_gasto_real_por_mes(ots, st.session_state.get("ot_repuestos", []), repuestos) \
+    gasto_mes = I.gasto_por_mes(ots, st.session_state.get("ot_repuestos", []), repuestos) \
         .get(inicio_mes.strftime("%Y-%m-01"), {})
     gasto_total = sum(gasto_mes.get(k, 0) for k in ("mano_obra", "repuestos", "terceros"))
     presupuesto = 0
@@ -256,27 +255,24 @@ def render_inicio(usuario, paginas, avisos_pendientes=None):
             st.caption("No hay OTs abiertas.")
         else:
             st.bar_chart({"OTs": conteo}, horizontal=True, height=180, color="#0E5A75")
-        # Indicadores del mes (no de toda la historia)
-        correctivas_mes = [o for o in ots if o.get("tipo_mantenimiento") == "Correctivo"
-                           and o.get("estado") == "Completada"
-                           and (ui.a_fecha(o.get("fecha_fin")) or hoy.replace(year=1900)) >= inicio_mes]
-        horas_rep = [h for h in (_horas(o.get("fecha_inicio"), ui.a_datetime(o.get("fecha_fin")) or ahora)
-                                 for o in correctivas_mes) if h is not None]
-        mttr = sum(horas_rep) / len(horas_rep) if horas_rep else None
-        paro_mes = sum(float(o.get("horas_paro") or 0) for o in ots
-                       if (ui.a_fecha(o.get("fecha_inicio")) or hoy.replace(year=1900)) >= inicio_mes)
-        st.caption(f"MTTR de {ui.nombre_mes(hoy)}: {f'{mttr:.1f} h' if mttr is not None else 'sin correctivas cerradas'}"
-                   f" · Horas de paro de {ui.nombre_mes(hoy)}: {paro_mes:.1f} h")
+        # Indicadores del mes (no de toda la historia), con la definición única de database/indicadores.py
+        k = I.kpis_periodo(maquinas, ots, *I.periodo_mes(hoy))
+        mes = ui.nombre_mes(hoy)
+
+        def _h(valor, sufijo=" h"):
+            return "—" if valor is None else f"{valor:.1f}{sufijo}"
+        st.caption(f"Disponibilidad de {mes}: {_h(k['disponibilidad'], ' %')} · Paro: {_h(k['horas_paro'])}"
+                   f" · MTTR: {_h(k['mttr'])} · Resolución promedio: {_h(k['tiempo_resolucion'])}")
 
     with c_rank, st.container(border=True):
         st.subheader(f"Máquinas con más costo · {hoy.year}")
         ots_anio = [o for o in ots if (ui.a_fecha(o.get("fecha_inicio")) or hoy.replace(year=1900)).year == hoy.year]
-        ranking = [r for r in calcular_ranking_maquinas(maquinas, ots_anio, st.session_state.get("ot_repuestos", []),
-                                                        repuestos) if r["costo_total"] > 0]
+        ranking = [r for r in I.costos_por_maquina(maquinas, ots_anio, st.session_state.get("ot_repuestos", []),
+                                                   repuestos) if r["total"] > 0][:5]
         if not ranking:
             st.caption("Todavía no hay costos cargados en las OTs de este año.")
         for r in ranking:
-            st.markdown(f"**{r['nombre']}** · {ui.formato_gs(r['costo_total'])} · {float(r['horas_paro'] or 0):.1f} h de paro")
+            st.markdown(f"**{ui.texto_md(r['nombre'])}** · {ui.formato_gs(r['total'])} · {r['horas_paro']:.1f} h de paro")
 
     with st.expander("Resumen del día redactado con IA"):
         st.caption("La IA solo resume la lista de pendientes; no agrega datos.")

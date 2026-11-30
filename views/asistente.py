@@ -6,7 +6,7 @@ from views import ui
 def _dias_desde(fecha_iso):
     try:
         fecha = datetime.fromisoformat(fecha_iso.replace("Z", "+00:00")).date()
-        return (datetime.now().date() - fecha).days
+        return (ui.hoy() - fecha).days
     except (TypeError, ValueError, AttributeError):
         return None
 
@@ -14,7 +14,7 @@ def _dias_desde(fecha_iso):
 def _dias_hasta(fecha_str, formato="%Y-%m-%d"):
     try:
         fecha = datetime.strptime(fecha_str, formato).date()
-        return (fecha - datetime.now().date()).days
+        return (fecha - ui.hoy()).days
     except (TypeError, ValueError):
         return None
 
@@ -158,7 +158,7 @@ Pendientes de hoy:
 def render_asistente(mostrar_titulo=True):
     if mostrar_titulo:
         st.title("🧭 Asistente del Día")
-    hoy = datetime.now().strftime("%d/%m/%Y")
+    hoy = ui.hoy().strftime("%d/%m/%Y")
     st.write(f"Agenda priorizada para hoy · {hoy}")
 
     tareas = construir_agenda_del_dia()

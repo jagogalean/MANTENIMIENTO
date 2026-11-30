@@ -1,4 +1,5 @@
 import logging
+import time
 from datetime import datetime
 
 import streamlit as st
@@ -7,7 +8,8 @@ from database.conection import (
     get_maquinas, get_fallas, get_checklists, get_terceros, get_ots, get_repuestos,
     get_tecnicos, get_planes, get_documentos, get_ot_repuestos,
     login_usuario, logout_usuario, get_usuario_by_id, get_configuracion_empresa,
-    get_actividades, get_plan_ejecuciones
+    get_actividades, get_plan_ejecuciones,
+    get_ots_cached, get_repuestos_cached, get_maquinas_cached, get_tecnicos_cached, get_terceros_cached,
 )
 from views import ui
 from views.inicio import render_inicio
@@ -144,7 +146,9 @@ usuario = {**st.session_state.usuario_actual, "rol": rol}  # cada pantalla recib
 
 # ============================================================
 # DATOS EN MEMORIA DE LA SESIÓN
-# (se mantiene igual que antes; se optimiza en la tanda 3)
+# Se cargan al entrar y las tablas que cambian seguido (OTs, planes, fallas, stock...)
+# se vuelven a leer solas cada REFRESCO_SEGUNDOS, para no trabajar con datos viejos.
+# El botón «Actualizar datos» de la barra lateral fuerza una recarga completa.
 # ============================================================
 _CARGAS = {
     "maquinas": get_maquinas,
@@ -160,10 +164,31 @@ _CARGAS = {
     "plan_actividades": get_actividades,
     "plan_ejecuciones": get_plan_ejecuciones,
 }
+_TRANSACCIONALES = ("ots", "fallas", "repuestos", "planes", "ot_repuestos", "plan_ejecuciones", "plan_actividades",
+                    "checklists")
+REFRESCO_SEGUNDOS = 60
 _SOLO_PRODUCCION = all(r in ("ventas", "planificacion") for r in roles)      # no usan datos de mantenimiento: entran más rápido
-for _clave, _funcion in _CARGAS.items():
-    if _clave not in st.session_state:
-        st.session_state[_clave] = [] if _SOLO_PRODUCCION else _funcion()
+
+
+def _cargar(claves):
+    for clave in claves:
+        st.session_state[clave] = [] if _SOLO_PRODUCCION else _CARGAS[clave]()
+    st.session_state["datos_cargados_en"] = time.time()
+
+
+def _limpiar_caches():
+    for cacheada in (get_ots_cached, get_repuestos_cached, get_maquinas_cached, get_tecnicos_cached, get_terceros_cached):
+        cacheada.clear()
+
+
+_faltantes = [c for c in _CARGAS if c not in st.session_state]
+if _faltantes:
+    _cargar(_faltantes)
+elif not _SOLO_PRODUCCION and time.time() - st.session_state.get("datos_cargados_en", 0) > REFRESCO_SEGUNDOS:
+    try:
+        _cargar(_TRANSACCIONALES)
+    except Exception as _e:                       # sin conexión: se sigue con lo que ya estaba cargado
+        logging.getLogger("cmms").warning("No se pudieron refrescar los datos: %s", _e)
 if "config_empresa" not in st.session_state:
     st.session_state.config_empresa = get_configuracion_empresa() or {}
 
@@ -173,7 +198,7 @@ if "config_empresa" not in st.session_state:
 # ============================================================
 def _dias_hasta(fecha_str):
     try:
-        return (datetime.strptime(fecha_str, "%Y-%m-%d").date() - datetime.now().date()).days
+        return (datetime.strptime(fecha_str, "%Y-%m-%d").date() - ui.hoy()).days
     except (TypeError, ValueError):
         return None
 
@@ -421,6 +446,12 @@ with st.sidebar:
     st.divider()
     st.markdown(f"**{usuario.get('nombre') or 'Usuario'}**")
     st.caption(" + ".join(NOMBRE_ROL.get(r, r) for r in roles) + " · Mantenimiento Vitopel")
+    if not _SOLO_PRODUCCION:
+        if st.button("Actualizar datos", icon=":material/refresh:", use_container_width=True,
+                     help="Vuelve a leer todo de la base. Igual se actualiza solo cada minuto."):
+            _limpiar_caches()
+            _cargar(list(_CARGAS))
+            st.rerun()
     if st.button("Cerrar sesión", icon=":material/logout:", use_container_width=True):
         logout_usuario()
         st.session_state.clear()

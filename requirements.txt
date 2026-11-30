@@ -1,10 +1,10 @@
 streamlit>=1.46
-supabase
-qrcode[pil]
-pandas
+supabase>=2.3.0
+pandas>=2.0.0
 openpyxl
+qrcode[pil]
 reportlab
 pdfplumber
-google-generativeai
 PyMuPDF
 pillow-heif
+google-generativeai
