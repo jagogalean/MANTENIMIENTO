@@ -64,6 +64,20 @@ def render_fallas():
                 st.rerun()
 
 
+def _guardar_falla(falla_id, patch) -> bool:
+    """Actualiza la falla y refresca la lista. Si Supabase rechaza el cambio,
+    muestra el mensaje real en pantalla en vez de cortar la app."""
+    try:
+        update_falla(falla_id, patch)
+    except Exception as e:
+        detalle = getattr(e, "message", None) or str(e)
+        codigo = getattr(e, "code", None)
+        st.error(f"No se pudo guardar la falla: {detalle}" + (f" (código {codigo})" if codigo else ""))
+        return False
+    st.session_state.fallas = get_fallas()
+    return True
+
+
 def render_falla_detalle(falla_id):
     falla = next((f for f in st.session_state.fallas if f["id"] == falla_id), None)
     if not falla:
@@ -86,13 +100,11 @@ def render_falla_detalle(falla_id):
         st.write("### Seleccione el método de análisis de causa raíz")
         c1, c2 = st.columns(2)
         if c1.button("5 Porqués (Fallas Directas)"):
-            update_falla(falla_id, {"metodo_rca": "5porques", "estado": "En análisis"})
-            st.session_state.fallas = get_fallas()
-            st.rerun()
+            if _guardar_falla(falla_id, {"metodo_rca": "5porques", "estado": "En análisis"}):
+                st.rerun()
         if c2.button("Ishikawa (6M - Complejas)"):
-            update_falla(falla_id, {"metodo_rca": "ishikawa", "estado": "En análisis"})
-            st.session_state.fallas = get_fallas()
-            st.rerun()
+            if _guardar_falla(falla_id, {"metodo_rca": "ishikawa", "estado": "En análisis"}):
+                st.rerun()
             
     # 2. Renderizado dinámico de la estructura JSONB guardada en Supabase
     else:
@@ -129,8 +141,8 @@ def render_falla_detalle(falla_id):
                         st.error("Debe definir la causa raíz y las acciones correspondientes para el cierre.")
                     else:
                         patch = {"rca": new_rca, "causa_raiz": causa_raiz, "accion": accion, "estado": "Cerrada"}
-                        update_falla(falla_id, patch)
-                        st.session_state.fallas = get_fallas()
+                        if not _guardar_falla(falla_id, patch):
+                            st.stop()
                         st.success("Falla analizada y archivada correctamente.")
                         st.session_state.falla_abierta_id = None
                         st.rerun()
