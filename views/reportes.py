@@ -130,7 +130,7 @@ def construir_hojas_reporte(maquinas, fallas, ots, repuestos, terceros, planes, 
         "MTBF (hrs)": kpis["mtbf"],
         "Horas de Paro Totales": kpis["horas_paro"],
         "Fallas Abiertas": len([f for f in fallas if f.get("estado") != "Cerrada"]),
-        "Repuestos Críticos": len([r for r in repuestos if r.get("stock_actual", 0) <= r.get("stock_minimo", 0)])
+        "Repuestos Críticos": len([r for r in repuestos if ui.bajo_minimo(r)])
     }])
 
     backlog_rows = [{
@@ -151,7 +151,7 @@ def construir_hojas_reporte(maquinas, fallas, ots, repuestos, terceros, planes, 
         "Código Interno": r.get("codigo_interno"),
         "Stock Actual": r.get("stock_actual"),
         "Stock Mínimo": r.get("stock_minimo")
-    } for r in repuestos if r.get("stock_actual", 0) <= r.get("stock_minimo", 0)]
+    } for r in repuestos if ui.bajo_minimo(r)]
     criticos = pd.DataFrame(criticos_rows if criticos_rows else [{"Info": "Sin repuestos críticos"}])
 
     inventario_rows = [{

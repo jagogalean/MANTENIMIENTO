@@ -177,7 +177,7 @@ def _estado(r):
     stock, minimo = r.get("stock_actual") or 0, r.get("stock_minimo") or 0
     if stock <= 0:
         return "Sin stock"
-    if stock <= minimo:
+    if ui.bajo_minimo(r):
         return "Bajo mínimo"
     return "Disponible"
 

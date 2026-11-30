@@ -102,6 +102,18 @@ def formato_gs(valor):
         return "Gs. 0"
 
 
+def bajo_minimo(repuesto):
+    """Un repuesto está bajo mínimo solo si tiene un stock mínimo definido (> 0)
+    y su stock actual llegó a ese mínimo. Los que tienen mínimo 0 (por ejemplo,
+    artículos de ferretería que se compran cuando hace falta) no generan alertas."""
+    try:
+        minimo = float(repuesto.get("stock_minimo") or 0)
+        stock = float(repuesto.get("stock_actual") or 0)
+    except (TypeError, ValueError):
+        return False
+    return minimo > 0 and stock <= minimo
+
+
 def con_contador(texto, cantidad):
     """'Órdenes de trabajo' + 3 -> 'Órdenes de trabajo (3)' (sin contador si es cero)."""
     return f"{texto} ({cantidad})" if cantidad else texto
