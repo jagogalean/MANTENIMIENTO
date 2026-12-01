@@ -339,3 +339,40 @@ def render_inicio(usuario, paginas, avisos_pendientes=None):
         if st.button("Generar resumen", key="ini_ia"):
             with st.spinner("Redactando..."):
                 st.info(generar_resumen_ia(construir_agenda_del_dia()))
+
+    if es_admin:
+        _tarjeta_resumen_diario()
+
+
+def _tarjeta_resumen_diario():
+    """Vista previa del resumen que llega por correo cada mañana, y envío a pedido."""
+    with st.expander("Resumen diario por correo"):
+        st.caption("Llega solo de lunes a sábado a las 7:00. Acá podés verlo o mandártelo ahora.")
+        c1, c2 = st.columns(2)
+        ver = c1.button("Ver cómo queda hoy", key="ini_resumen_ver", use_container_width=True)
+        mandar = c2.button("Enviarme el resumen ahora", key="ini_resumen_enviar", use_container_width=True,
+                           icon=":material/mail:")
+        if not (ver or mandar):
+            return
+        from database import resumen_diario as R
+        from database.conection import supabase
+        from database.email_utils import DESTINATARIOS
+        try:
+            asunto, html_cuerpo, texto = R.armar_resumen(R.leer_datos(supabase), ui.ahora(),
+                                                         st.secrets.get("APP_BASE_URL") or None)
+        except Exception as e:
+            ui.error_amigable("No se pudo armar el resumen.", e)
+            return
+        if ver:
+            st.markdown(f"**{ui.texto_md(asunto)}**")
+            st.text(texto)
+        if mandar:
+            para = R.destinatarios_de(st.secrets.get("RESUMEN_PARA"), DESTINATARIOS[:1])
+            try:
+                R.enviar(asunto, html_cuerpo, texto, para, {
+                    "user": st.secrets.get("SMTP_USER"), "password": st.secrets.get("SMTP_PASSWORD"),
+                    "host": st.secrets.get("SMTP_HOST"), "port": st.secrets.get("SMTP_PORT")})
+            except Exception as e:
+                ui.error_amigable("No se pudo enviar el correo. Revisá SMTP_USER y SMTP_PASSWORD en los secrets.", e)
+            else:
+                st.success(f"Resumen enviado a {', '.join(para)}.")
