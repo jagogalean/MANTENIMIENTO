@@ -10,6 +10,7 @@ from database import exportacion as X
 from database import productividad_logica as P
 from database import productividad_planilla as PL
 from database import productividad_importar as IMP
+from views import graficos as G
 
 PRESETS = {
     "06:00 a 14:30": (time(6, 0), time(14, 30)), "14:30 a 22:30": (time(14, 30), time(22, 30)), "22:30 a 06:00": (time(22, 30), time(6, 0)),
@@ -532,50 +533,73 @@ def _seccion_indicadores(usuario):
         st.info("No hay registros con esos filtros.")
         return
     kp = P.kpis(enr)
-    a = st.columns(5)
-    a[0].metric("Registros", kp["tramos"])
-    a[1].metric("Horas de turno", _fmt(kp["horas_turno"], 1))
-    a[2].metric("Producción neta", _fmt(kp["pct_prod"], 1, " %"))
-    a[3].metric("Setup", _fmt(kp["pct_setup"], 1, " %"))
-    a[4].metric("Paradas", _fmt(kp["pct_parada"], 1, " %"))
-    b = st.columns(5)
-    b[0].metric("Kg producidos", _fmt(kp["kg"], 0))
-    b[1].metric("kg por hora", _fmt(kp["kg_h"], 0), help="Kilos ÷ horas de producción neta (sin setup ni paradas)")
-    b[2].metric("Metros lineales", _fmt(kp["metros"], 0))
-    b[3].metric("Scrap total (kg)", _fmt(kp["scrap_total"], 0))
-    b[4].metric("% scrap", _fmt(kp["pct_scrap"], 1, " %"), help="Scrap ÷ (kilos producidos + scrap). Scrap = setup + refile + rechazos.")
+    h_plan = sum(t["calculo"].get("h_planificadas") or 0 for t in enr)
+    h_oper = sum(t["calculo"].get("h_operativas") or 0 for t in enr)
+    calidad = kp["kg"] / (kp["kg"] + kp["scrap_total"]) * 100 if kp["kg"] + kp["scrap_total"] > 0 else None
+    disponibilidad = h_oper / h_plan * 100 if h_plan > 0 else None
+    G.tarjetas([
+        ("% Calidad", _fmt(calidad, 1, " %"), "kilos buenos ÷ (kilos + scrap)"),
+        ("% Disponibilidad", _fmt(disponibilidad, 1, " %"), "horas planificadas sin paradas"),
+        ("Producción neta", _fmt(kp["pct_prod"], 1, " %"), "del tiempo de turno"),
+        ("kg por hora", _fmt(kp["kg_h"], 0), "kilos ÷ horas de producción neta"),
+        ("Paradas", _fmt(kp["pct_parada"], 1, " %"), "del tiempo de turno"),
+        ("Setup", _fmt(kp["pct_setup"], 1, " %"), "del tiempo de turno"),
+        ("% scrap", _fmt(kp["pct_scrap"], 1, " %"), "setup + refile + rechazos"),
+        ("Kg producidos", _fmt(kp["kg"], 0)),
+        ("Metros lineales", _fmt(kp["metros"], 0)),
+        ("Scrap total (kg)", _fmt(kp["scrap_total"], 0)),
+        ("Horas de turno", _fmt(kp["horas_turno"], 1)),
+        ("Registros", str(kp["tramos"])),
+    ])
 
-    t_par, t_prod, t_scrap, t_setup, t_evol = st.tabs(["⛔ Paradas", "🏭 Producción", "🗑️ Scrap y rechazos", "🔧 Setup", "📈 Evolución"])
+    def tabla(df):
+        with st.expander("Ver tabla"):
+            st.dataframe(df, hide_index=True, width="stretch")
+
+    t_mes, t_par, t_prod, t_scrap, t_setup, t_evol = st.tabs(["Por mes", "Paradas", "Producción", "Scrap", "Setup", "Evolución"])
+    with t_mes:
+        _por_mes(enr, tabla)
     with t_par:
         cats = st.multiselect("Categorías de parada", P.CATEGORIAS_PARADA, default=P.CATEGORIAS_PARADA, key="prod_ind_cats",
                               help="Técnica = fallas de mantenimiento. No programada = domingo, feriado, falta de materia prima, de ventas o de personal.")
         sel = cats or None
-        for titulo, por, top in (("Por causa (tipo de falla)", "tipo_falla", None), ("Por sistema", "sistema", 15)):
+        for titulo, por, top in (("Horas paradas por causa", "tipo_falla", None), ("Horas paradas por sistema (15 principales)", "sistema", 15)):
             filas = P.pareto(enr, por=por, categorias=sel, top=top)
             st.markdown(f"**{titulo}**")
             if not filas:
                 st.caption("Sin paradas en este período.")
                 continue
-            df = pd.DataFrame([{"Causa" if por == "tipo_falla" else "Sistema": f["clave"], "Horas": f["horas"], "Paradas": f["cantidad"],
+            col = "Causa" if por == "tipo_falla" else "Sistema"
+            df = pd.DataFrame([{col: f["clave"], "Horas": f["horas"], "Paradas": f["cantidad"],
                                 "% del total": f["pct"], "% acumulado": f["acumulado"]} for f in filas])
-            _grafico(df, df.columns[0], "Horas")
-            st.dataframe(df, hide_index=True, width="stretch")
+            G.pareto(df, col)
+            tabla(df)
     with t_prod:
-        campo = st.selectbox("Agrupar por", ["Operador", "Familia", "OP", "Producto", "Máquina"], key="prod_ind_grupo")
+        campo = st.selectbox("Comparar por", ["Operador", "Familia", "OP", "Producto", "Máquina"], key="prod_ind_grupo")
         filas = P.por_grupo(enr, {"Operador": "operador", "Familia": "familia", "OP": "op", "Producto": "producto", "Máquina": "maquina"}[campo])
         df = pd.DataFrame([{campo: f["clave"], "Registros": f["tramos"], "Horas de producción": f["h_prod"], "Kg": f["kg"], "kg/h": f["kg_h"], "% scrap": f["pct_scrap"]} for f in filas])
-        if not df.dropna(subset=["kg/h"]).empty:
-            _grafico(df.dropna(subset=["kg/h"]), campo, "kg/h")
-        st.dataframe(df, hide_index=True, width="stretch")
+        if kp["kg_h"]:
+            st.markdown(f"**kg por hora según {campo.lower()}** · promedio {G.numero(kp['kg_h'])} kg/h")
+            df["_bajo"] = df["kg/h"].map(lambda v: v is not None and v == v and v >= kp["kg_h"])
+            G.barras(df, campo, "kg/h", destacar="_bajo", tooltip=["Kg", "Horas de producción", "% scrap"])
+            st.caption("En color: los que están en el promedio o por encima. En gris: por debajo.")
+            df = df.drop(columns="_bajo")
+        else:
+            st.markdown(f"**kg por hora según {campo.lower()}**")
+            G.barras(df, campo, "kg/h", tooltip=["Kg", "Horas de producción", "% scrap"])
+        tabla(df)
     with t_scrap:
         filas = P.scrap_por_motivo(enr)
         st.markdown("**De dónde sale el scrap**")
         df = pd.DataFrame([{"Origen": f["clave"], "Kg": f["kg"], "% del scrap": f["pct"]} for f in filas])
-        _grafico(df, "Origen", "Kg")
-        st.dataframe(df, hide_index=True, width="stretch")
+        df["_etiqueta"] = [f"{G.numero(k)} kg · {G.numero(p)} %" for k, p in zip(df["Kg"], df["% del scrap"])]
+        G.barras(df[df["Kg"] > 0], "Origen", "Kg", etiqueta="_etiqueta", tooltip=["% del scrap"])
+        tabla(df.drop(columns="_etiqueta"))
         st.markdown("**% de scrap por familia**")
         fam = pd.DataFrame([{"Familia": f["clave"], "Kg producidos": f["kg"], "% scrap": f["pct_scrap"]} for f in P.por_grupo(enr, "familia")])
-        st.dataframe(fam, hide_index=True, width="stretch")
+        fam["_etiqueta"] = fam["% scrap"].map(lambda v: f"{G.numero(v, 1)} %" if v == v and v is not None else "—")
+        G.barras(fam, "Familia", "% scrap", etiqueta="_etiqueta", tooltip=["Kg producidos"])
+        tabla(fam.drop(columns="_etiqueta"))
     with t_setup:
         filas = P.setup_por_tipo(enr)
         if not filas:
@@ -583,15 +607,64 @@ def _seccion_indicadores(usuario):
         else:
             df = pd.DataFrame([{"Tipo de setup": f["clave"], "Cantidad": f["cantidad"], "Horas totales": f["horas"], "Horas promedio": f["horas_prom"],
                                 "Scrap total (kg)": f["scrap"], "Scrap promedio (kg)": f["scrap_prom"]} for f in filas])
-            _grafico(df, "Tipo de setup", "Horas promedio")
-            st.dataframe(df, hide_index=True, width="stretch")
+            st.markdown("**Cuánto dura cada setup, en promedio**")
+            df["_etiqueta"] = [f"{G.numero(h, 1)} h · {c} vez/veces" for h, c in zip(df["Horas promedio"], df["Cantidad"])]
+            G.barras(df, "Tipo de setup", "Horas promedio", etiqueta="_etiqueta", tooltip=["Horas totales", "Scrap promedio (kg)"])
+            tabla(df.drop(columns="_etiqueta"))
     with t_evol:
         filas = P.evolucion_mensual(enr)
         df = pd.DataFrame([{"Mes": f["mes"], "Registros": f["tramos"], "Horas de turno": f["h_turno"], "Horas de producción": f["h_prod"], "Horas de setup": f["h_setup"],
                             "Horas de parada": f["h_parada"], "Kg": f["kg"], "kg/h": f["kg_h"], "% scrap": f["pct_scrap"]} for f in filas])
-        if len(df) > 1:
-            _grafico(df, "Mes", "kg/h", horizontal=False)
-        st.dataframe(df, hide_index=True, width="stretch")
+        if len(df) < 2:
+            st.caption("Hace falta más de un mes en el período para ver la evolución. Probá con «Últimos 90 días» o «Este año».")
+        else:
+            G.horas_del_turno(df, "Mes", "Horas de producción", "Horas de setup", "Horas de parada")
+            G.linea_mensual(df, "Mes", "kg/h", "kg/h", titulo="kg por hora")
+            G.linea_mensual(df, "Mes", "% scrap", "%", titulo="% de scrap")
+        tabla(df)
+
+
+def _por_mes(enr, tabla):
+    """Los mismos cuadros del tablero de Power BI, una barra por mes con los números adentro."""
+    filas = P.resumen_por_mes(enr)
+    if not filas:
+        st.caption("Sin datos en este período.")
+        return
+    G.apiladas_por_mes(filas, [("kg", "Kilos producidos", "#257de0"), ("scrap_total", "Scrap total", "#ec4647")],
+                       "Producidos y scrap (kg)", unidad="")
+    G.apiladas_por_mes(filas, [("kg", "% Producido", "#257de0"), ("scrap_total", "% Scrap", "#ec4647")],
+                       "% producido y % scrap por mes", normalizar=True)
+    G.apiladas_por_mes(filas, [("scrap_setup", "Scrap de setup", "#f2a600"), ("scrap_refile", "Scrap de refile", "#6a4ce2"),
+                               ("kg_rechazados", "Rechazos", "#ec4647")], "Scrap de setup, refile y rechazos (kg)")
+    G.apiladas_por_mes(filas, [("scrap_setup", "% Setup", "#f2a600"), ("scrap_refile", "% Refile", "#6a4ce2"),
+                               ("kg_rechazados", "% Rechazos", "#ec4647")], "De qué está hecho el scrap", normalizar=True)
+
+    # Setups por tipo: color fijo por tipo (el más frecuente primero); más de 7 tipos se juntan en «Otros»
+    conteo = {}
+    for f in filas:
+        for tipo, n in f["setups"].items():
+            conteo[tipo] = conteo.get(tipo, 0) + n
+    if conteo:
+        tipos = [t for t, _ in sorted(conteo.items(), key=lambda x: -x[1])]
+        principales = tipos[:7]
+        colores = G.colores_por_nombre(principales + (["Otros"] if len(tipos) > 7 else []))
+        filas_cant, filas_scrap = [], []
+        for f in filas:
+            cant, scrap = {"mes": f["mes"]}, {"mes": f["mes"]}
+            for tipo in tipos:
+                destino = tipo if tipo in principales else "Otros"
+                cant[destino] = cant.get(destino, 0) + f["setups"].get(tipo, 0)
+                scrap[destino] = scrap.get(destino, 0) + f["scrap_por_tipo"].get(tipo, 0)
+            filas_cant.append(cant)
+            filas_scrap.append(scrap)
+        series = [(n, n, c) for n, c in colores.items()]
+        G.apiladas_por_mes(filas_cant, series, "Setups por tipo (cantidad)")
+        G.apiladas_por_mes(filas_scrap, series, "Scrap de setup por tipo (kg)")
+
+    tabla(pd.DataFrame([{"Mes": f["mes"], "Kilos producidos": round(f["kg"]), "Scrap total": round(f["scrap_total"]),
+                         "% scrap": round(f["pct_scrap"] or 0, 1), "Scrap setup": round(f["scrap_setup"]),
+                         "Scrap refile": round(f["scrap_refile"]), "Rechazos": round(f["kg_rechazados"]),
+                         "Setups": sum(f["setups"].values())} for f in filas]))
 
 
 # ----------------------------------------------------------------

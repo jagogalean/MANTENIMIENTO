@@ -402,3 +402,31 @@ def evolucion_mensual(enr):
              "kg_h": round(g["kg"] / g["h_prod"], 1) if g["h_prod"] > 0 else None,
              "pct_scrap": round(g["scrap"] / (g["kg"] + g["scrap"]) * 100, 1) if g["kg"] + g["scrap"] > 0 else None}
             for (a, m), g in sorted(acum.items())]
+
+
+def resumen_por_mes(enr):
+    """Por mes (como el tablero de Power BI): kilos producidos, scrap total y su desglose
+    (setup, refile, rechazos) y los setups por tipo (cantidad y scrap)."""
+    acum = collections.OrderedDict()
+    for t in sorted(enr, key=lambda t: t["inicio"]):
+        clave = f"{t['inicio'].year}-{t['inicio'].month:02d}"
+        g = acum.setdefault(clave, {"mes": clave, "kg": 0.0, "scrap_total": 0.0, "scrap_setup": 0.0, "scrap_refile": 0.0,
+                                    "kg_rechazados": 0.0, "setups": collections.Counter(),
+                                    "scrap_por_tipo": collections.defaultdict(float)})
+        c = t["calculo"]
+        g["kg"] += c["kg"]
+        g["scrap_total"] += c["scrap_total"]
+        g["scrap_setup"] += c["scrap_setup"]
+        g["scrap_refile"] += c["scrap_refile"]
+        g["kg_rechazados"] += c.get("kg_rechazados") or 0.0
+        for s in t["setups"]:
+            tipo = s.get("tipo") or "(sin tipo)"
+            g["setups"][tipo] += 1
+            g["scrap_por_tipo"][tipo] += _num(s.get("scrap_kg"))
+    filas = []
+    for g in acum.values():
+        procesado = g["kg"] + g["scrap_total"]
+        filas.append({**g, "setups": dict(g["setups"]), "scrap_por_tipo": dict(g["scrap_por_tipo"]),
+                      "pct_producido": g["kg"] / procesado * 100 if procesado > 0 else None,
+                      "pct_scrap": g["scrap_total"] / procesado * 100 if procesado > 0 else None})
+    return filas
