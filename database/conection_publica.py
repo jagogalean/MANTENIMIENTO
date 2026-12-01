@@ -67,5 +67,7 @@ def insertar_solicitud_falla(data: dict):
     esto es una segunda capa de seguridad del lado de la app.
     """
     data["estado"] = "Pendiente"
-    response = supabase_publico.table("solicitudes_falla").insert(data).execute()
+    # returning="minimal": el público puede crear el aviso pero no leerlo de vuelta
+    # (la tabla está protegida con RLS: ver sql/03_seguridad_avisos_qr.sql).
+    response = supabase_publico.table("solicitudes_falla").insert(data, returning="minimal").execute()
     return response.data

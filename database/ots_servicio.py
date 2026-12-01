@@ -20,6 +20,7 @@ Reportar falla, Avisos QR y Planes usan estas mismas funciones:
   datos: la OT es el expediente de la reparación (reglas puras en ot_etapas.py).
 """
 import logging
+import mimetypes
 import re
 import unicodedata
 from datetime import datetime, timedelta
@@ -321,10 +322,10 @@ def subir_archivo(ot_id, nombre, contenido, content_type):
     return ruta
 
 
-def url_archivo(ruta, segundos=3600):
-    """Enlace temporal para ver un archivo privado de la OT."""
+def url_archivo(ruta, segundos=3600, bucket=BUCKET):
+    """Enlace temporal para ver un archivo privado (de la OT o, con bucket='cotizaciones', del comparativo)."""
     try:
-        r = supabase.storage.from_(BUCKET).create_signed_url(ruta, segundos)
+        r = supabase.storage.from_(bucket).create_signed_url(ruta, segundos)
         return r.get("signedURL") or r.get("signedUrl") or r.get("signed_url")
     except Exception as e:
         log.warning("No se pudo firmar %s: %s", ruta, e)
@@ -480,3 +481,81 @@ def decidir_cotizacion(cotizacion, ot, aprobar, usuario, motivo=None, en_nombre_
         return mover_etapa(ot, "cotizando", usuario, nota="Gerencia rechazó la cotización: hay que volver a cotizar.")
     refrescar_ots()
     return True, "Cotización rechazada."
+
+
+
+# ------------------------------------------------------------------
+# Conexión con el Comparativo de cotizaciones (informe PDF + correo a Compras)
+# ------------------------------------------------------------------
+MONEDAS_COMPARATIVO = ("PYG", "USD")
+
+
+def datos_para_comparativo(ot, maquina_nombre=None):
+    """Lo que el comparativo necesita para arrancar precargado desde la OT:
+    objeto, máquina y las cotizaciones pendientes (con sus archivos)."""
+    cotis = []
+    for c in sorted(listar_cotizaciones(ot["id"], "Por aprobar"), key=lambda c: c.get("id") or 0):
+        archivo_nombre = archivo_bytes = archivo_tipo = None
+        if c.get("archivo_path"):
+            try:
+                archivo_bytes = supabase.storage.from_(BUCKET).download(c["archivo_path"])
+                archivo_nombre = c["archivo_path"].split("/")[-1]
+                archivo_tipo = mimetypes.guess_type(archivo_nombre)[0] or "application/octet-stream"
+            except Exception as e:
+                log.warning("No se pudo bajar %s: %s", c["archivo_path"], e)
+        cotis.append({
+            "proveedor": c.get("proveedor") or "Proveedor", "nro_cotizacion": None, "fecha_cotizacion": None,
+            "validez_dias": None, "moneda": c.get("moneda") if c.get("moneda") in MONEDAS_COMPARATIVO else "PYG",
+            "monto": float(c.get("monto") or 0), "incluye_iva": True, "iva_pct": 10,
+            "plazo_entrega": c.get("plazo"), "garantia": None, "forma_pago": None, "alcance": c.get("detalle"),
+            "observaciones": None, "archivo_nombre": archivo_nombre, "archivo_bytes": archivo_bytes,
+            "archivo_tipo": archivo_tipo, "ot_cotizacion_id": c["id"],
+        })
+    desc = descripcion_sin_marca(ot)
+    return {"ot_id": ot["id"], "codigo": ot.get("codigo"), "objeto": (desc.splitlines() or [""])[0][:120],
+            "descripcion": desc, "maquina": maquina_nombre, "cotis": cotis}
+
+
+def vincular_comparativo(ot, comparativo_id, codigo, cotis, recomendado, usuario, pdf=None, pdf_nombre=None):
+    """Después de enviar el comparativo a Compras: las cotizaciones quedan en la OT (sin cargarlas de nuevo),
+    se marca la recomendada, el PDF va a la bitácora y la OT pasa a «Por aprobar» de gerencia."""
+    for c in cotis:
+        es_recomendada = c.get("proveedor") == recomendado
+        if c.get("ot_cotizacion_id"):
+            supabase.table("ot_cotizaciones").update({"comparativo_id": comparativo_id, "recomendada": es_recomendada}) \
+                .eq("id", c["ot_cotizacion_id"]).execute()
+            continue
+        ruta = None
+        if c.get("archivo_bytes"):
+            try:
+                ruta = subir_archivo(ot["id"], c.get("archivo_nombre") or "cotizacion", c["archivo_bytes"], c.get("archivo_tipo"))
+            except Exception as e:
+                log.warning("No se pudo copiar el archivo de %s a la OT: %s", c.get("proveedor"), e)
+        supabase.table("ot_cotizaciones").insert({
+            "ot_id": ot["id"], "proveedor": c.get("proveedor"), "monto": float(c.get("monto") or 0),
+            "moneda": c.get("moneda") or "PYG", "detalle": c.get("alcance"), "plazo": c.get("plazo_entrega"),
+            "archivo_path": ruta, "creado_por": _nombre_usuario(usuario), "comparativo_id": comparativo_id,
+            "recomendada": es_recomendada,
+        }).execute()
+    ruta_pdf = None
+    if pdf:
+        try:
+            ruta_pdf = subir_archivo(ot["id"], pdf_nombre or f"Informe_{codigo}.pdf", pdf, "application/pdf")
+        except Exception as e:
+            log.warning("No se pudo copiar el informe a la OT: %s", e)
+    registrar_evento(ot["id"], "cotizacion", f"Comparativo {codigo} enviado a Compras con {len(cotis)} cotizaciones. "
+                     f"Recomendado: {recomendado}.", usuario, etapa=E.etapa_de(ot), archivo_path=ruta_pdf)
+    if E.etapa_de(ot) in ("nueva", "diagnostico", "cotizando"):
+        return mover_etapa(ot, "por_aprobar", usuario, esperando_a="Gerencia",
+                           extra={"responsable": "tercero", "tipo_ejecucion": "tercerizado"})
+    refrescar_ots()
+    return True, f"El comparativo {codigo} quedó vinculado a {ot.get('codigo')}."
+
+
+def comparativo_de(comparativo_id):
+    """Código y ruta del informe PDF de un comparativo (o None)."""
+    if not comparativo_id:
+        return None
+    filas = supabase.table("comparativos_cotizacion").select("id,codigo,informe_pdf_path,proveedor_recomendado") \
+        .eq("id", comparativo_id).execute().data
+    return filas[0] if filas else None

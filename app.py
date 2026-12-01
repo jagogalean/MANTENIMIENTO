@@ -439,6 +439,10 @@ _lista_paginas = [p for grupo in paginas.values() for p in grupo] if isinstance(
 MAPA_PAGINAS = {p.url_path: p for p in _lista_paginas}
 navegacion = st.navigation(paginas)
 
+# Desde una OT se pidió armar el comparativo formal: se abre precargado.
+if st.session_state.pop("ir_a_comparativo", False) and "cotizaciones" in MAPA_PAGINAS:
+    st.switch_page(MAPA_PAGINAS["cotizaciones"])
+
 # Después de crear una OT desde cualquier pantalla, se abre su expediente.
 if st.session_state.pop("ir_a_ots", False) and "ordenes" in MAPA_PAGINAS:
     st.session_state["ots_vista"] = "Órdenes"

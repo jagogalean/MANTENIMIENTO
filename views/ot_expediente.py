@@ -22,7 +22,7 @@ ICONO_EVENTO = {"nota": ":material/chat:", "etapa": ":material/swap_horiz:", "fo
                 "cotizacion": ":material/request_quote:", "aprobacion": ":material/verified:",
                 "sistema": ":material/info:"}
 TIPOS_ARCHIVO = ["png", "jpg", "jpeg", "webp", "heic", "pdf"]
-MONEDAS = ["PYG", "USD", "EUR", "BRL"]
+MONEDAS = ["PYG", "USD"]            # las mismas que el comparativo formal
 
 
 # ------------------------------------------------------------------
@@ -111,6 +111,27 @@ def _hora_local(valor):
             .replace(tzinfo=None)
     except Exception:
         return ui.a_datetime(valor)
+
+
+def _ir_al_comparativo(ot, maquina):
+    """Abre el Comparativo de cotizaciones precargado con las cotizaciones de esta OT."""
+    with st.spinner("Preparando el comparativo..."):
+        st.session_state["cmp_desde_ot"] = S.datos_para_comparativo(ot, maquina.get("nombre"))
+    st.session_state["ir_a_comparativo"] = True
+    st.rerun()
+
+
+def _boton_comparativo(ot, maquina, pendientes, key):
+    if st.button("Armar comparativo formal", key=key, use_container_width=True, icon=":material/balance:",
+                 disabled=len(pendientes) < 2,
+                 help="Informe PDF con análisis y recomendación, enviado por correo a Compras. "
+                      "Se abre con estas cotizaciones ya cargadas. Necesita al menos 2."):
+        _ir_al_comparativo(ot, maquina)
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _comparativo(comparativo_id):
+    return S.comparativo_de(comparativo_id)
 
 
 def _mensaje_whatsapp(ot, maquina, tercero, etapa):
@@ -248,7 +269,10 @@ def _acciones(ot, usuario, maquina):
                          disabled=not pendientes, icon=":material/send:"):
             _resultado(S.enviar_a_aprobacion(ot, usuario))
         with col[2]:
-            _boton_whatsapp(ot, maquina, etapa, f"wa_{oid}")
+            _boton_comparativo(ot, maquina, pendientes, f"acc_cmp_{oid}")
+        _boton_whatsapp(ot, maquina, etapa, f"wa_{oid}")
+        st.caption("Con 2 o más cotizaciones podés armar el comparativo formal (PDF + correo a Compras): "
+                   "al enviarlo, la OT pasa sola a «Por aprobar». Para algo chico, «Enviar a gerencia» directo.")
 
     elif etapa == "por_aprobar":
         st.info(f"Esperando la aprobación de gerencia hace {E.dias_en_etapa(ot, ui.ahora())} día(s).",
@@ -400,13 +424,21 @@ def _tab_cotizaciones(ot, usuario):
                         f"{float(c.get('monto') or 0):,.0f}".replace(",", ".")
                         + (f"  \n:gray[{ui.texto_md(c.get('detalle'))}]" if c.get("detalle") else "")
                         + (f"  \n:gray[Plazo: {ui.texto_md(c.get('plazo'))}]" if c.get("plazo") else ""))
-            c2.markdown(f":{color.get(c.get('estado'), 'gray')}-badge[{c.get('estado')}]")
+            c2.markdown(f":{color.get(c.get('estado'), 'gray')}-badge[{c.get('estado')}]"
+                        + ("  \n:green-badge[Recomendada]" if c.get("recomendada") else ""))
+            cmp_ = _comparativo(c.get("comparativo_id")) if c.get("comparativo_id") else None
+            if cmp_:
+                st.caption(f"Parte del comparativo {cmp_.get('codigo')}")
             if c.get("decidido_por"):
                 st.caption(f"{c.get('estado')} por {c.get('decidido_por')} el {ui.fecha_corta(c.get('decidido_en'))}"
                            + (f" · {c.get('motivo')}" if c.get("motivo") else ""))
             if c.get("archivo_path"):
                 _mostrar_archivo(c["archivo_path"], ancho=200)
     if E.etapa_de(ot) not in ("cerrada",):
+        pendientes = [c for c in cotizaciones if c.get("estado") == "Por aprobar"]
+        if len(pendientes) >= 2 and not any(c.get("comparativo_id") for c in pendientes):
+            maquina = next((m for m in st.session_state.get("maquinas", []) if m.get("id") == ot.get("maquina_id")), {})
+            _boton_comparativo(ot, maquina, pendientes, f"tab_cmp_{ot['id']}")
         with st.expander("Cargar otra cotización"):
             _form_cotizacion(ot, usuario, f"t{ot['id']}")
 
@@ -616,6 +648,7 @@ def render_aprobaciones(usuario, ot_id=None, compacto=False):
         if not compacto:
             st.caption("No hay cotizaciones esperando aprobación.")
         return 0
+    pendientes = sorted(pendientes, key=lambda c: (c.get("ot_id"), not c.get("recomendada")))
     rol = usuario.get("rol")
     ots = {o["id"]: o for o in st.session_state.get("ots", [])}
     maquinas = {m["id"]: m for m in st.session_state.get("maquinas", [])}
@@ -624,7 +657,8 @@ def render_aprobaciones(usuario, ot_id=None, compacto=False):
         maquina = maquinas.get(ot.get("maquina_id"), {})
         with st.container(border=True):
             monto = f"{c.get('moneda') or 'PYG'} {float(c.get('monto') or 0):,.0f}".replace(",", ".")
-            st.markdown(f"**{monto}** · {ui.texto_md(c.get('proveedor'))}")
+            st.markdown(f"**{monto}** · {ui.texto_md(c.get('proveedor'))}"
+                        + ("  :green-badge[Recomendada en el comparativo]" if c.get("recomendada") else ""))
             if not compacto:
                 st.markdown(f"{ot.get('codigo')} · **{ui.texto_md(maquina.get('nombre', 'Máquina'))}**  \n"
                             f"{ui.texto_md(S.descripcion_sin_marca(ot)[:140])}")
@@ -634,6 +668,11 @@ def render_aprobaciones(usuario, ot_id=None, compacto=False):
             if c.get("archivo_path"):
                 with st.expander("Ver cotización"):
                     _mostrar_archivo(c["archivo_path"], ancho=420)
+            cmp_ = _comparativo(c.get("comparativo_id")) if c.get("comparativo_id") else None
+            if cmp_ and cmp_.get("informe_pdf_path"):
+                url = S.url_archivo(cmp_["informe_pdf_path"], bucket="cotizaciones")
+                if url:
+                    st.link_button(f"Ver informe {cmp_.get('codigo')}", url, icon=":material/picture_as_pdf:")
             key = f"apr_{c['id']}_{'c' if compacto else 'l'}"
             if rol == "gerente":
                 b1, b2 = st.columns(2)
