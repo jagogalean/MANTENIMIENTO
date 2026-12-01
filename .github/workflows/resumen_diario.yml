@@ -1,0 +1,31 @@
+# Resumen diario de mantenimiento por correo.
+# De lunes a sábado a las 06:50 de Paraguay (09:50 UTC; GitHub suele demorar unos minutos).
+# También se puede mandar a mano: pestaña Actions → «Resumen diario» → Run workflow.
+name: Resumen diario
+
+on:
+  schedule:
+    - cron: "50 9 * * 1-6"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  enviar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "supabase>=2.3.0"
+      - name: Enviar el resumen
+        run: python -m tareas.enviar_resumen
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          APP_BASE_URL: ${{ secrets.APP_BASE_URL }}
