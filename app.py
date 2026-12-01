@@ -251,6 +251,10 @@ def pagina_agenda_tecnico():
 
 
 def pagina_ots():
+    if usuario.get("rol") != "admin":            # gerencia: solo lectura, sin la bandeja de avisos QR
+        ui.encabezado("Órdenes de trabajo", "Estado de cada reparación: etapa, a quién se espera, bitácora y costos.")
+        render_ots(usuario, mostrar_titulo=False)
+        return
     ui.encabezado("Órdenes de trabajo", "Creá, actualizá y cerrá OTs. Los avisos que llegan por QR están en su propia vista.")
     opciones = ["Órdenes", ui.con_contador("Avisos QR", avisos_qr_pendientes)]
     if st.session_state.pop("ots_vista_pedida", None) == "avisos":
@@ -276,6 +280,10 @@ def pagina_preventivo():
         render_calendario(mostrar_titulo=False)
     else:
         render_planes(mostrar_titulo=False)
+
+
+def pagina_maquinas():
+    render_maquinas(solo_lectura=usuario.get("rol") != "admin")
 
 
 def pagina_repuestos_consulta():
@@ -339,7 +347,7 @@ p_ots = P(pagina_ots, ui.con_contador("Órdenes de trabajo", ots_urgentes + back
           ":material/build:", "ordenes")
 p_preventivo = P(pagina_preventivo, ui.con_contador("Preventivo", preventivos_proximos), ":material/event_repeat:", "preventivo")
 p_rutinas = P(pagina_rutinas, "Rutinas del operador", ":material/fact_check:", "rutinas")
-p_maquinas = P(render_maquinas, "Máquinas", ":material/precision_manufacturing:", "maquinas")
+p_maquinas = P(pagina_maquinas, "Máquinas", ":material/precision_manufacturing:", "maquinas")
 p_fallas = P(render_fallas, ui.con_contador("Fallas y RCA", fallas_abiertas), ":material/troubleshoot:", "fallas")
 p_recepcion = P(render_checklists, "Recepción y entrega", ":material/swap_horiz:", "recepcion",
                 default=desde_qr_checklist and any(r in ("admin", "tecnico") for r in roles))
@@ -367,6 +375,7 @@ if rol == "admin":
 elif rol == "gerente" and len(roles) == 1:
     paginas = {
         "": [p_inicio],
+        "Mantenimiento": [p_ots, p_maquinas],
         "Gestión": [p_presupuesto, p_reportes, p_productividad, p_produccion],
         "Trabajo": [p_rutinas],
     }
@@ -427,7 +436,8 @@ if paginas is None:
         # varios roles: una sección del menú por rol, sin pantallas repetidas
         paginas = {}
         if "gerente" in roles:
-            paginas.update({"": [p_inicio], "Gestión": [p_presupuesto, p_reportes, p_productividad, p_produccion], "Trabajo": [p_rutinas]})
+            paginas.update({"": [p_inicio], "Mantenimiento": [p_ots, p_maquinas],
+                            "Gestión": [p_presupuesto, p_reportes, p_productividad, p_produccion], "Trabajo": [p_rutinas]})
         vistas = {p.url_path for grupo in paginas.values() for p in grupo}
         for i, r in enumerate(otros):
             nuevas = [p for p in paginas_de(r, i == 0 and "gerente" not in roles) if p.url_path not in vistas]

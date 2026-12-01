@@ -22,6 +22,11 @@ def es_operador(usuario: dict) -> bool:
     return (usuario or {}).get("rol") == "operador"
 
 
+def solo_lectura(usuario: dict) -> bool:
+    """Gerencia ve las OTs y las máquinas, pero no las modifica (sí aprueba cotizaciones)."""
+    return (usuario or {}).get("rol") == "gerente"
+
+
 def puede_editar_ot(usuario: dict, ot: dict) -> bool:
     """
     Reglas de edición de una OT:

@@ -197,7 +197,7 @@ def _lista(todas):
         st.rerun()
 
 
-def _ficha(m):
+def _ficha(m, lectura=False):
     mid = m["id"]
     hoy = ui.hoy()
     ots = [o for o in st.session_state.get("ots", []) if o.get("maquina_id") == mid]
@@ -234,7 +234,11 @@ def _ficha(m):
         st.metric(f"Costo OTs · {hoy.year}", ui.formato_gs(costo_anio))
 
     docs = [d for d in st.session_state.get("documentos", []) if d.get("maquina_id") == mid]
-    t_res, t_datos, t_docs, t_qr, t_ia = st.tabs(["Resumen", "Datos", f"Documentos ({len(docs)})", "Códigos QR", "Plan con IA"])
+    if lectura:      # gerencia: resumen (historial, costos, planes) y documentos
+        t_res, t_docs = st.tabs(["Resumen", f"Documentos ({len(docs)})"])
+        t_datos = t_qr = t_ia = None
+    else:
+        t_res, t_datos, t_docs, t_qr, t_ia = st.tabs(["Resumen", "Datos", f"Documentos ({len(docs)})", "Códigos QR", "Plan con IA"])
 
     with t_res:
         izq, der = st.columns([3, 2], gap="medium")
@@ -264,48 +268,49 @@ def _ficha(m):
                     marca = f":blue-badge[{f:%d/%m/%Y}]"
                 st.markdown(f"{ui.texto_md(p.get('nombre_plan'))} · cada {p.get('frecuencia_dias')} d {marca}")
 
-    with t_datos:
-        c1, c2 = st.columns(2)
-        tag = c1.text_input("Tag", value=m.get("tag") or "", key=f"edit_tag_{mid}")
-        nombre = c2.text_input("Nombre *", value=m.get("nombre") or "", key=f"edit_nombre_{mid}")
-        c3, c4 = st.columns(2)
-        codigo = c3.text_input("Código único *", value=m.get("codigo") or "", key=f"edit_codigo_{mid}")
-        seccion = c4.text_input("Sección / área", value=m.get("seccion") or "", key=f"edit_seccion_{mid}")
-        c5, c6 = st.columns(2)
-        criticidad = c5.selectbox("Criticidad", ["A", "B", "C"], format_func=lambda x: CRIT_LABELS[x],
-                                  index=["A", "B", "C"].index(m.get("criticidad")) if m.get("criticidad") in ["A", "B", "C"] else 0,
-                                  key=f"edit_criticidad_{mid}")
-        costo = c6.number_input("Costo por hora de parada (Gs.)", min_value=0, step=100000,
-                                value=int(m.get("costo_hora_parada") or 0), key=f"costo_parada_{mid}")
-        b1, b2 = st.columns([1, 1])
-        if b1.button("Guardar cambios", type="primary", key=f"save_edit_maquina_{mid}", use_container_width=True):
-            if not nombre.strip() or not codigo.strip():
-                st.error("El nombre y el código son obligatorios.")
-            else:
-                try:
-                    update_maquina(mid, {"tag": tag.strip() or None, "nombre": nombre.strip(), "codigo": codigo.strip(),
-                                         "seccion": seccion.strip(), "criticidad": criticidad, "costo_hora_parada": costo})
-                except Exception as e:
-                    ui.error_amigable("No se pudieron guardar los cambios.", e)
+    if not lectura:
+        with t_datos:
+            c1, c2 = st.columns(2)
+            tag = c1.text_input("Tag", value=m.get("tag") or "", key=f"edit_tag_{mid}")
+            nombre = c2.text_input("Nombre *", value=m.get("nombre") or "", key=f"edit_nombre_{mid}")
+            c3, c4 = st.columns(2)
+            codigo = c3.text_input("Código único *", value=m.get("codigo") or "", key=f"edit_codigo_{mid}")
+            seccion = c4.text_input("Sección / área", value=m.get("seccion") or "", key=f"edit_seccion_{mid}")
+            c5, c6 = st.columns(2)
+            criticidad = c5.selectbox("Criticidad", ["A", "B", "C"], format_func=lambda x: CRIT_LABELS[x],
+                                      index=["A", "B", "C"].index(m.get("criticidad")) if m.get("criticidad") in ["A", "B", "C"] else 0,
+                                      key=f"edit_criticidad_{mid}")
+            costo = c6.number_input("Costo por hora de parada (Gs.)", min_value=0, step=100000,
+                                    value=int(m.get("costo_hora_parada") or 0), key=f"costo_parada_{mid}")
+            b1, b2 = st.columns([1, 1])
+            if b1.button("Guardar cambios", type="primary", key=f"save_edit_maquina_{mid}", use_container_width=True):
+                if not nombre.strip() or not codigo.strip():
+                    st.error("El nombre y el código son obligatorios.")
                 else:
-                    _refrescar_maquinas()
-                    st.session_state["maq_mensaje"] = "Máquina actualizada."
-                    st.rerun()
-        with b2:
-            aviso = (f"Esta máquina tiene {len(ots)} OT(s) y {len(planes)} plan(es). Si la eliminás, podés perder ese historial. "
-                     if (ots or planes) else "")
-            if ui.boton_confirmar("Eliminar máquina", f"del_m_{mid}",
-                                  aviso + f"¿Eliminar **{ui.texto_md(m.get('nombre'))}** definitivamente?",
-                                  texto_confirmar="Sí, eliminar", use_container_width=True):
-                try:
-                    delete_maquina(mid)
-                except Exception as e:
-                    ui.error_amigable("No se pudo eliminar: la máquina tiene registros asociados.", e)
-                else:
-                    _refrescar_maquinas()
-                    st.session_state.pop("maq_sel_id", None)
-                    st.session_state["maq_mensaje"] = "Máquina eliminada."
-                    st.rerun()
+                    try:
+                        update_maquina(mid, {"tag": tag.strip() or None, "nombre": nombre.strip(), "codigo": codigo.strip(),
+                                             "seccion": seccion.strip(), "criticidad": criticidad, "costo_hora_parada": costo})
+                    except Exception as e:
+                        ui.error_amigable("No se pudieron guardar los cambios.", e)
+                    else:
+                        _refrescar_maquinas()
+                        st.session_state["maq_mensaje"] = "Máquina actualizada."
+                        st.rerun()
+            with b2:
+                aviso = (f"Esta máquina tiene {len(ots)} OT(s) y {len(planes)} plan(es). Si la eliminás, podés perder ese historial. "
+                         if (ots or planes) else "")
+                if ui.boton_confirmar("Eliminar máquina", f"del_m_{mid}",
+                                      aviso + f"¿Eliminar **{ui.texto_md(m.get('nombre'))}** definitivamente?",
+                                      texto_confirmar="Sí, eliminar", use_container_width=True):
+                    try:
+                        delete_maquina(mid)
+                    except Exception as e:
+                        ui.error_amigable("No se pudo eliminar: la máquina tiene registros asociados.", e)
+                    else:
+                        _refrescar_maquinas()
+                        st.session_state.pop("maq_sel_id", None)
+                        st.session_state["maq_mensaje"] = "Máquina eliminada."
+                        st.rerun()
 
     with t_docs:
         if not docs:
@@ -316,102 +321,105 @@ def _ficha(m):
                          if str(d.get("url") or "").startswith(("http://", "https://"))
                          else f"{ui.texto_md(d.get('nombre_archivo'))} · {ui.texto_md(d.get('url'))}")
             with c_x:
-                if ui.boton_confirmar("Quitar", f"del_doc_{d.get('id')}", "¿Quitar este documento de la ficha?",
+                if not lectura and ui.boton_confirmar("Quitar", f"del_doc_{d.get('id')}", "¿Quitar este documento de la ficha?",
                                       texto_confirmar="Sí, quitar"):
                     delete_documento(d.get("id"))
                     st.session_state.documentos = get_documentos()
                     st.rerun()
-        with st.form(f"form_doc_{mid}", clear_on_submit=True):
-            st.markdown("**Agregar documento**")
-            c1, c2 = st.columns(2)
-            nombre_doc = c1.text_input("Nombre", placeholder="Ej.: Manual eléctrico")
-            tipo_doc = c2.selectbox("Tipo", ["Manual", "Plano", "Ficha Técnica", "Foto", "Otro"])
-            url_doc = st.text_input("Enlace (Google Drive, OneDrive, etc.)", placeholder="https://...")
-            if st.form_submit_button("Agregar documento"):
-                if not nombre_doc.strip() or not url_doc.strip():
-                    st.error("El nombre y el enlace son obligatorios.")
+        if not lectura:
+            with st.form(f"form_doc_{mid}", clear_on_submit=True):
+                st.markdown("**Agregar documento**")
+                c1, c2 = st.columns(2)
+                nombre_doc = c1.text_input("Nombre", placeholder="Ej.: Manual eléctrico")
+                tipo_doc = c2.selectbox("Tipo", ["Manual", "Plano", "Ficha Técnica", "Foto", "Otro"])
+                url_doc = st.text_input("Enlace (Google Drive, OneDrive, etc.)", placeholder="https://...")
+                if st.form_submit_button("Agregar documento"):
+                    if not nombre_doc.strip() or not url_doc.strip():
+                        st.error("El nombre y el enlace son obligatorios.")
+                    else:
+                        insert_documento({"maquina_id": mid, "nombre_archivo": nombre_doc.strip(), "url": url_doc.strip(), "tipo": tipo_doc})
+                        st.session_state.documentos = get_documentos()
+                        st.session_state["maq_mensaje"] = "Documento agregado."
+                        st.rerun()
+
+    if not lectura:
+        with t_qr:
+            base = _url_base()
+            if not base:
+                st.warning("Falta la dirección de la app. Cargala abajo o, mejor, en los secrets como APP_BASE_URL.")
+            with st.expander("Dirección de la app para los QR", expanded=not base):
+                st.session_state["app_base_url"] = st.text_input("URL de la app", value=base, placeholder="https://tu-app.streamlit.app",
+                                                                 key=f"url_qr_{mid}")
+                st.caption("Lo que escribís acá dura solo esta sesión. Para dejarlo fijo, agregalo en los secrets: APP_BASE_URL = \"https://...\"")
+            base = _url_base()
+            if base:
+                q1, q2 = st.columns(2)
+                for col, titulo, url, archivo, clave in (
+                    (q1, "Avisar una falla (sin iniciar sesión)", f"{base}/?equipo={mid}", f"QR_FALLAS_{m.get('codigo')}.png", f"dl_qr_falla_{mid}"),
+                    (q2, "Recepción / entrega", f"{base}/?maquina_id={mid}&vista=checklist", f"QR_{m.get('codigo')}.png", f"dl_qr_{mid}"),
+                ):
+                    with col, st.container(border=True):
+                        st.markdown(f"**{titulo}**")
+                        png = generar_qr_png(url)
+                        st.image(png, width=180)
+                        st.code(url, language=None)
+                        st.download_button("Descargar PNG", data=png, file_name=archivo, mime="image/png", key=clave)
+
+        with t_ia:
+            api_key = st.secrets.get("GEMINI_API_KEY", "")
+            if not api_key:
+                api_key = st.text_input("API key de Gemini (solo para esta sesión)", type="password", key=f"api_key_{mid}",
+                                        help="Conviene configurarla en los secrets como GEMINI_API_KEY.")
+            st.caption("Subí el manual del fabricante en PDF. La IA propone tareas y frecuencias; vos las revisás antes de cargarlas.")
+            manual = st.file_uploader("Manual (PDF)", type=["pdf"], key=f"manual_pdf_{mid}")
+            if st.button("Analizar manual", key=f"analizar_{mid}", disabled=manual is None):
+                if not api_key:
+                    st.error("Falta la API key de Gemini.")
                 else:
-                    insert_documento({"maquina_id": mid, "nombre_archivo": nombre_doc.strip(), "url": url_doc.strip(), "tipo": tipo_doc})
-                    st.session_state.documentos = get_documentos()
-                    st.session_state["maq_mensaje"] = "Documento agregado."
+                    with st.spinner("Leyendo el manual y consultando la IA..."):
+                        texto_manual = extraer_texto_pdf(manual)
+                        if not texto_manual.strip():
+                            st.error("No se pudo leer texto del PDF (¿es un escaneo sin OCR?).")
+                        else:
+                            tareas, error = generar_plan_con_ia(texto_manual, api_key)
+                            if error:
+                                st.error(error)
+                            elif not tareas:
+                                st.warning("La IA no encontró tareas de preventivo claras en este manual.")
+                            else:
+                                st.session_state[f"tareas_ia_{mid}"] = tareas
+            tareas_ia = st.session_state.get(f"tareas_ia_{mid}")
+            if tareas_ia:
+                st.markdown("**Tareas sugeridas** (revisalas y ajustalas antes de cargar)")
+                editadas = st.data_editor(tareas_ia, num_rows="dynamic", key=f"editor_ia_{mid}", use_container_width=True,
+                                          column_config={"tarea": "Tarea",
+                                                         "frecuencia_dias": st.column_config.NumberColumn("Frecuencia (días)", min_value=1, step=1),
+                                                         "nota": "Nota de la IA"})
+                if st.button("Cargar como planes preventivos", type="primary", key=f"cargar_ia_{mid}"):
+                    grupos = {}
+                    for t in editadas:
+                        if t.get("tarea") and t.get("frecuencia_dias"):
+                            grupos.setdefault(int(t["frecuencia_dias"]), []).append(t["tarea"])
+                    for frecuencia, actividades in grupos.items():
+                        creado = insert_plan({"maquina_id": mid, "nombre_plan": f"Preventivo cada {frecuencia} días (según manual)",
+                                              "frecuencia_dias": frecuencia, "ultima_ejecucion": None,
+                                              "proxima_ejecucion": (hoy + timedelta(days=frecuencia)).strftime("%Y-%m-%d")})
+                        plan_id = creado[0]["id"] if creado else None
+                        for a in actividades:
+                            insert_actividad({"plan_id": plan_id, "actividad": a})
+                    st.session_state.planes = get_planes()
+                    st.session_state.plan_actividades = get_actividades()
+                    del st.session_state[f"tareas_ia_{mid}"]
+                    st.session_state["maq_mensaje"] = f"{len(grupos)} plan(es) creado(s), agrupados por frecuencia."
                     st.rerun()
 
-    with t_qr:
-        base = _url_base()
-        if not base:
-            st.warning("Falta la dirección de la app. Cargala abajo o, mejor, en los secrets como APP_BASE_URL.")
-        with st.expander("Dirección de la app para los QR", expanded=not base):
-            st.session_state["app_base_url"] = st.text_input("URL de la app", value=base, placeholder="https://tu-app.streamlit.app",
-                                                             key=f"url_qr_{mid}")
-            st.caption("Lo que escribís acá dura solo esta sesión. Para dejarlo fijo, agregalo en los secrets: APP_BASE_URL = \"https://...\"")
-        base = _url_base()
-        if base:
-            q1, q2 = st.columns(2)
-            for col, titulo, url, archivo, clave in (
-                (q1, "Avisar una falla (sin iniciar sesión)", f"{base}/?equipo={mid}", f"QR_FALLAS_{m.get('codigo')}.png", f"dl_qr_falla_{mid}"),
-                (q2, "Recepción / entrega", f"{base}/?maquina_id={mid}&vista=checklist", f"QR_{m.get('codigo')}.png", f"dl_qr_{mid}"),
-            ):
-                with col, st.container(border=True):
-                    st.markdown(f"**{titulo}**")
-                    png = generar_qr_png(url)
-                    st.image(png, width=180)
-                    st.code(url, language=None)
-                    st.download_button("Descargar PNG", data=png, file_name=archivo, mime="image/png", key=clave)
 
-    with t_ia:
-        api_key = st.secrets.get("GEMINI_API_KEY", "")
-        if not api_key:
-            api_key = st.text_input("API key de Gemini (solo para esta sesión)", type="password", key=f"api_key_{mid}",
-                                    help="Conviene configurarla en los secrets como GEMINI_API_KEY.")
-        st.caption("Subí el manual del fabricante en PDF. La IA propone tareas y frecuencias; vos las revisás antes de cargarlas.")
-        manual = st.file_uploader("Manual (PDF)", type=["pdf"], key=f"manual_pdf_{mid}")
-        if st.button("Analizar manual", key=f"analizar_{mid}", disabled=manual is None):
-            if not api_key:
-                st.error("Falta la API key de Gemini.")
-            else:
-                with st.spinner("Leyendo el manual y consultando la IA..."):
-                    texto_manual = extraer_texto_pdf(manual)
-                    if not texto_manual.strip():
-                        st.error("No se pudo leer texto del PDF (¿es un escaneo sin OCR?).")
-                    else:
-                        tareas, error = generar_plan_con_ia(texto_manual, api_key)
-                        if error:
-                            st.error(error)
-                        elif not tareas:
-                            st.warning("La IA no encontró tareas de preventivo claras en este manual.")
-                        else:
-                            st.session_state[f"tareas_ia_{mid}"] = tareas
-        tareas_ia = st.session_state.get(f"tareas_ia_{mid}")
-        if tareas_ia:
-            st.markdown("**Tareas sugeridas** (revisalas y ajustalas antes de cargar)")
-            editadas = st.data_editor(tareas_ia, num_rows="dynamic", key=f"editor_ia_{mid}", use_container_width=True,
-                                      column_config={"tarea": "Tarea",
-                                                     "frecuencia_dias": st.column_config.NumberColumn("Frecuencia (días)", min_value=1, step=1),
-                                                     "nota": "Nota de la IA"})
-            if st.button("Cargar como planes preventivos", type="primary", key=f"cargar_ia_{mid}"):
-                grupos = {}
-                for t in editadas:
-                    if t.get("tarea") and t.get("frecuencia_dias"):
-                        grupos.setdefault(int(t["frecuencia_dias"]), []).append(t["tarea"])
-                for frecuencia, actividades in grupos.items():
-                    creado = insert_plan({"maquina_id": mid, "nombre_plan": f"Preventivo cada {frecuencia} días (según manual)",
-                                          "frecuencia_dias": frecuencia, "ultima_ejecucion": None,
-                                          "proxima_ejecucion": (hoy + timedelta(days=frecuencia)).strftime("%Y-%m-%d")})
-                    plan_id = creado[0]["id"] if creado else None
-                    for a in actividades:
-                        insert_actividad({"plan_id": plan_id, "actividad": a})
-                st.session_state.planes = get_planes()
-                st.session_state.plan_actividades = get_actividades()
-                del st.session_state[f"tareas_ia_{mid}"]
-                st.session_state["maq_mensaje"] = f"{len(grupos)} plan(es) creado(s), agrupados por frecuencia."
-                st.rerun()
-
-
-def render_maquinas():
+def render_maquinas(solo_lectura=False):
     cab, acc = st.columns([4, 1.2], vertical_alignment="bottom")
     with cab:
-        ui.encabezado("Máquinas", "Buscá una máquina para ver su estado, historial, planes, documentos y códigos QR.")
-    if acc.button("+ Nueva máquina", type="primary", use_container_width=True):
+        ui.encabezado("Máquinas", "Buscá una máquina para ver su estado, historial, planes, documentos y códigos QR."
+                      if not solo_lectura else "Buscá una máquina para ver su estado, historial, costos, planes y documentos.")
+    if not solo_lectura and acc.button("+ Nueva máquina", type="primary", use_container_width=True):
         _dialogo_nueva()
 
     mensaje = st.session_state.pop("maq_mensaje", None)
@@ -425,6 +433,6 @@ def render_maquinas():
     seleccion = st.session_state.get("maq_sel_id")
     maquina = next((m for m in todas if m["id"] == seleccion), None) if seleccion is not None else None
     if maquina:
-        _ficha(maquina)
+        _ficha(maquina, solo_lectura)
     else:
         _lista(todas)

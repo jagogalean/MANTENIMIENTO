@@ -192,8 +192,8 @@ def render_inicio(usuario, paginas, avisos_pendientes=None):
     if usuario.get("rol") == "gerente":
         _tarjeta_aprobaciones(usuario)
 
-    # --- 1c. Coordinador: a quién estoy esperando -------------------------------
-    if es_admin:
+    # --- 1c. A quién se está esperando (coordinador y gerencia) ------------------
+    if es_admin or usuario.get("rol") == "gerente":
         _tarjeta_esperando(ots, mapa_maq, paginas, ahora)
 
     # --- 2. Indicadores del mes -----------------------------------------------

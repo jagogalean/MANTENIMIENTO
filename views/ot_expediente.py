@@ -16,6 +16,7 @@ import streamlit as st
 from database.conection import update_ot, delete_ot, consumir_repuesto_seguro, get_repuestos_cached, get_ot_repuestos
 from database import ot_etapas as E
 from database import ots_servicio as S
+from database.permisos import solo_lectura
 from views import ui
 
 ICONO_EVENTO = {"nota": ":material/chat:", "etapa": ":material/swap_horiz:", "foto": ":material/photo_camera:",
@@ -369,27 +370,35 @@ def _cambio_manual(ot, usuario):
 # Pestañas
 # ------------------------------------------------------------------
 def _tab_bitacora(ot, usuario):
+    if not solo_lectura(usuario):            # gerencia solo lee la bitácora
+        with st.container(border=True):
+            _form_nota(ot, usuario)
+    _lista_eventos(ot["id"])
+
+
+def _form_nota(ot, usuario):
     oid = ot["id"]
-    st.session_state.setdefault(f"bit_n_{oid}", 0)
-    n = st.session_state[f"bit_n_{oid}"]
-    with st.container(border=True):
-        nota = st.text_area("Nueva nota", key=f"bit_nota_{oid}_{n}", height=80, label_visibility="collapsed",
-                            placeholder="Ej.: llamé a Pérez, viene el jueves a las 8 · se desarmó y el eje está rayado")
-        c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
-        fotos = c1.file_uploader("Fotos o PDF (podés sacarlas con el celular)", type=TIPOS_ARCHIVO,
-                                 accept_multiple_files=True, key=f"bit_fotos_{oid}_{n}")
-        if c2.button("Agregar", type="primary", key=f"bit_btn_{oid}", use_container_width=True,
-                     icon=":material/add_comment:"):
-            if not (nota or "").strip() and not fotos:
-                st.warning("Escribí una nota o agregá una foto.")
+    n = st.session_state.setdefault(f"bit_n_{oid}", 0)
+    nota = st.text_area("Nueva nota", key=f"bit_nota_{oid}_{n}", height=80, label_visibility="collapsed",
+                        placeholder="Ej.: llamé a Pérez, viene el jueves a las 8 · se desarmó y el eje está rayado")
+    c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
+    fotos = c1.file_uploader("Fotos o PDF (podés sacarlas con el celular)", type=TIPOS_ARCHIVO,
+                             accept_multiple_files=True, key=f"bit_fotos_{oid}_{n}")
+    if c2.button("Agregar", type="primary", key=f"bit_btn_{oid}", use_container_width=True,
+                 icon=":material/add_comment:"):
+        if not (nota or "").strip() and not fotos:
+            st.warning("Escribí una nota o agregá una foto.")
+        else:
+            try:
+                S.agregar_nota(ot, nota, usuario, _archivos(fotos))
+            except Exception as e:
+                ui.error_amigable("No se pudo guardar en la bitácora.", e)
             else:
-                try:
-                    S.agregar_nota(ot, nota, usuario, _archivos(fotos))
-                except Exception as e:
-                    ui.error_amigable("No se pudo guardar en la bitácora.", e)
-                else:
-                    st.session_state[f"bit_n_{oid}"] = n + 1
-                    st.rerun()
+                st.session_state[f"bit_n_{oid}"] = n + 1
+                st.rerun()
+
+
+def _lista_eventos(oid):
     try:
         eventos = S.listar_eventos(oid)
     except Exception as e:
@@ -434,7 +443,7 @@ def _tab_cotizaciones(ot, usuario):
                            + (f" · {c.get('motivo')}" if c.get("motivo") else ""))
             if c.get("archivo_path"):
                 _mostrar_archivo(c["archivo_path"], ancho=200)
-    if E.etapa_de(ot) not in ("cerrada",):
+    if E.etapa_de(ot) not in ("cerrada",) and not solo_lectura(usuario):
         pendientes = [c for c in cotizaciones if c.get("estado") == "Por aprobar"]
         if len(pendientes) >= 2 and not any(c.get("comparativo_id") for c in pendientes):
             maquina = next((m for m in st.session_state.get("maquinas", []) if m.get("id") == ot.get("maquina_id")), {})
@@ -443,7 +452,7 @@ def _tab_cotizaciones(ot, usuario):
             _form_cotizacion(ot, usuario, f"t{ot['id']}")
 
 
-def _tab_repuestos(ot):
+def _tab_repuestos(ot, lectura=False):
     oid = ot["id"]
     repuestos = get_repuestos_cached()
     mapa_rep = {r["id"]: r for r in repuestos}
@@ -456,7 +465,7 @@ def _tab_repuestos(ot):
                       for c in consumos], hide_index=True, use_container_width=True)
     else:
         st.caption("No se usaron repuestos del almacén en esta OT.")
-    if not repuestos or not E.esta_abierta(ot):
+    if lectura or not repuestos or not E.esta_abierta(ot):
         return
     c1, c2 = st.columns([3, 1])
     rep_id = c1.selectbox("Agregar repuesto del almacén", list(mapa_rep), index=None, placeholder="Buscar por código o nombre",
@@ -478,6 +487,32 @@ def _tab_repuestos(ot):
         S.registrar_evento(oid, "sistema", f"Se usaron {cantidad} × {mapa_rep[rep_id]['nombre']} del almacén.", None,
                            etapa=E.etapa_de(ot))
         _flash(f"Se descontaron {cantidad} de {mapa_rep[rep_id]['nombre']}.")
+
+
+def _datos_lectura(ot, maquina):
+    """Datos y costos para gerencia: solo para leer."""
+    repuestos = {r["id"]: r for r in get_repuestos_cached()}
+    costo_rep = sum((c.get("cantidad_usada") or 0) * (repuestos.get(c.get("repuesto_id"), {}).get("costo_unitario") or 0)
+                    for c in st.session_state.get("ot_repuestos", []) if c.get("ot_id") == ot["id"])
+    mano_obra = float(ot.get("costo_mano_obra") or 0)
+    terceros = float(ot.get("costo_factura_tercero") or 0) + float(ot.get("costo_flete_logistica") or 0)
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Costo de la OT", ui.formato_gs(mano_obra + costo_rep + terceros))
+    m2.metric("Terceros", ui.formato_gs(terceros))
+    m3.metric("Repuestos", ui.formato_gs(costo_rep))
+    m4.metric("Parada", f"{float(ot.get('horas_paro') or 0):.1f} h")
+    if ot.get("costo_lucro_cesante"):
+        st.caption(f"Lucro cesante estimado por la parada: {ui.formato_gs(ot.get('costo_lucro_cesante'))}")
+    filas = [("Tipo", ot.get("tipo_mantenimiento") or "—"), ("Prioridad", ot.get("prioridad") or "—"),
+             ("Lo resuelve", E.RESPONSABLES.get(ot.get("responsable"), "—")),
+             ("Abierta", ui.fecha_corta(ot.get("fecha_inicio"))), ("Terminada", ui.fecha_corta(ot.get("fecha_fin"))),
+             ("Factura", ot.get("numero_factura") or "—"), ("OT OpenOrange", ot.get("nro_ot_openorange") or "—"),
+             ("OC OpenOrange", ot.get("nro_oc_openorange") or "—")]
+    st.markdown("  \n".join(f"**{k}:** {ui.texto_md(v)}" for k, v in filas))
+    if ot.get("trabajo_realizado") or ot.get("causa"):
+        st.markdown(f"**Qué se hizo:** {ui.texto_md(ot.get('trabajo_realizado') or '—')}  \n"
+                    f"**Causa:** {ui.texto_md(ot.get('causa') or '—')}"
+                    + (f" · {float(ot.get('horas_trabajadas') or 0):.1f} h de trabajo" if ot.get("horas_trabajadas") else ""))
 
 
 def _tab_datos(ot, usuario, maquina):
@@ -718,9 +753,10 @@ def render_expediente(ot, usuario):
         etiquetas.append(":red-badge[Falta permiso de trabajo]")
     st.markdown(" ".join(etiquetas))
 
+    lectura = solo_lectura(usuario)
     c_parada, c_espera = st.columns([1, 2], vertical_alignment="center")
     with c_parada:
-        parada = st.toggle("Máquina parada", value=S.es_parada(ot), key=f"exp_parada_{oid}_{S.es_parada(ot)}",
+        parada = S.es_parada(ot) if lectura else st.toggle("Máquina parada", value=S.es_parada(ot), key=f"exp_parada_{oid}_{S.es_parada(ot)}",
                            disabled=not E.esta_abierta(ot))
         if parada != S.es_parada(ot):
             S.cambiar_parada(ot, parada, usuario)
@@ -741,12 +777,19 @@ def render_expediente(ot, usuario):
             else:
                 st.info(texto)
 
-    with st.container(border=True):
-        if S.falta_permiso(ot) and etapa in ("nueva", "diagnostico", "programada", "esperando_repuesto"):
-            st.warning("Esta OT requiere permiso de trabajo: emitilo antes de empezar (pestaña Datos).")
-        _acciones(ot, usuario, maquina)
-    if E.esta_abierta(ot):
-        _cambio_manual(ot, usuario)
+    if lectura:
+        if etapa == "por_aprobar":            # gerencia decide la cotización desde acá
+            with st.container(border=True):
+                st.markdown("**Cotizaciones para aprobar**")
+                render_aprobaciones(usuario, ot_id=oid, compacto=True)
+        st.caption("Vista de solo lectura: el coordinador de mantenimiento es quien actualiza esta OT.")
+    else:
+        with st.container(border=True):
+            if S.falta_permiso(ot) and etapa in ("nueva", "diagnostico", "programada", "esperando_repuesto"):
+                st.warning("Esta OT requiere permiso de trabajo: emitilo antes de empezar (pestaña Datos).")
+            _acciones(ot, usuario, maquina)
+        if E.esta_abierta(ot):
+            _cambio_manual(ot, usuario)
 
     try:
         n_cot = len(S.listar_cotizaciones(oid))
@@ -759,6 +802,9 @@ def render_expediente(ot, usuario):
     with t_cot:
         _tab_cotizaciones(ot, usuario)
     with t_rep:
-        _tab_repuestos(ot)
+        _tab_repuestos(ot, lectura)
     with t_dat:
-        _tab_datos(ot, usuario, maquina)
+        if lectura:
+            _datos_lectura(ot, maquina)
+        else:
+            _tab_datos(ot, usuario, maquina)
