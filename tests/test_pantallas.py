@@ -267,3 +267,69 @@ def test_cotizaciones_de_la_ot_pasan_al_comparativo_y_vuelven_a_la_ot():
     textos = [m.value for m in at_g.markdown]
     primera = next(t for t in textos if "PYG" in t)
     assert "Electromecánica Pérez" in primera and "Recomendada" in primera
+
+
+BOTONES_DE_EDICION = {"+ Nueva OT", "Lo reparo yo", "Agregar", "Guardar datos", "Guardar costos", "Guardar",
+                      "Terminado: a prueba", "Enviar a gerencia", "Empezó el trabajo", "Descontar del stock"}
+
+
+@pytest.mark.parametrize("etapa", ["nueva", "cotizando", "por_aprobar", "en_reparacion", "por_facturar", "cerrada"])
+def test_gerencia_ve_la_ot_pero_no_la_modifica(etapa):
+    _base()
+    from database import ots_servicio as S
+    ot = _crear_ot(maquina_parada=True, proveedor_id=7)
+    S.agregar_nota(ot, "Se desarmó el reductor", ADMIN)
+    S.agregar_cotizacion(ot, ADMIN, 7, "Electromecánica Pérez", 1_000_000)
+    S.mover_etapa(ot, etapa, ADMIN, esperando_a="Electromecánica Pérez")
+    at = _pantalla_ots(GERENTE)
+    at.session_state["ot_sel_codigo"] = ot["codigo"]
+    at.run()
+    assert not at.exception, at.exception
+    etiquetas = {b.label for b in at.button}
+    assert not (etiquetas & BOTONES_DE_EDICION), etiquetas & BOTONES_DE_EDICION
+    assert not [t for t in at.toggle if t.label == "Máquina parada"]
+    assert not at.text_area                                         # nada para escribir...
+    assert [t.label for t in at.text_input] == (["Motivo"] if etapa == "por_aprobar" else [])   # ...salvo el motivo de un rechazo
+    assert any("Se desarmó el reductor" in m.value for m in at.markdown)   # pero ve la bitácora
+    assert ("Aprobar" in etiquetas) == (etapa == "por_aprobar")     # y aprueba cuando le toca
+
+
+def test_gerencia_ve_la_lista_sin_boton_de_nueva_ot():
+    _base()
+    _crear_ot()
+    at = _pantalla_ots(GERENTE).run()
+    assert not at.exception and not [b for b in at.button if b.label == "+ Nueva OT"]
+    assert len(at.dataframe) == 1
+
+
+def test_gerencia_ve_la_ficha_de_la_maquina_sin_editarla():
+    _base()
+    _crear_ot()
+
+    def maquinas(lectura):
+        from views.maquinas import render_maquinas
+        render_maquinas(solo_lectura=lectura)
+    for lectura in (True, False):
+        at = _sesion(AppTest.from_function(maquinas, args=(lectura,), default_timeout=30))
+        at.session_state["maq_sel_id"] = 1
+        at.run()
+        assert not at.exception, at.exception
+        etiquetas = {b.label for b in at.button}
+        pestanas = [t.label for t in at.tabs]
+        if lectura:
+            assert pestanas == ["Resumen", "Documentos (0)"]
+            assert not {"Guardar cambios", "+ Nueva máquina", "Agregar documento"} & etiquetas
+            assert not at.text_input
+        else:
+            assert "Datos" in pestanas and "Guardar cambios" in etiquetas
+
+
+def test_app_completa_arranca_para_gerencia():
+    _base()
+    at = AppTest.from_file("../app.py", default_timeout=60)
+    for k, v in SECRETS.items():
+        at.secrets[k] = v
+    at.session_state["usuario_actual"] = GERENTE
+    at.run()
+    assert not at.exception, at.exception
+    assert not any(b.label == "Nueva OT" for b in at.sidebar.button)       # el alta rápida es del coordinador

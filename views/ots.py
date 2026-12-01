@@ -14,6 +14,7 @@ import streamlit as st
 from database.conection import get_ots_cached, get_repuestos_cached, get_ot_repuestos
 from database import ot_etapas as E
 from database import ots_servicio as S
+from database.permisos import solo_lectura
 from views import ui
 from views.ot_expediente import render_expediente, calcular_costo_ot, nombre_tercero  # noqa: F401 (compatibilidad)
 
@@ -178,7 +179,8 @@ def render_ots(usuario, mostrar_titulo=True):
     if mensaje:
         st.toast(mensaje, icon=":material/check_circle:")
 
-    if st.session_state.pop("ots_abrir_nueva", False):
+    lectura = solo_lectura(usuario)
+    if st.session_state.pop("ots_abrir_nueva", False) and not lectura:
         dialogo_nueva_ot(usuario)
 
     todas = get_ots_cached()
@@ -200,7 +202,7 @@ def render_ots(usuario, mostrar_titulo=True):
     ids_maq = [None] + [m["id"] for m in sorted(maquinas, key=lambda m: str(m.get("nombre")).casefold())]
     maq_filtro = c_maq.selectbox("Máquina", ids_maq, key="ots_maquina", label_visibility="collapsed",
                                  format_func=lambda i: "Todas las máquinas" if i is None else mapa_maq[i]["nombre"])
-    if c_nueva.button("+ Nueva OT", type="primary", use_container_width=True):
+    if not lectura and c_nueva.button("+ Nueva OT", type="primary", use_container_width=True):
         dialogo_nueva_ot(usuario)
 
     abiertas = [o for o in todas if E.esta_abierta(o)]
@@ -231,7 +233,7 @@ def render_ots(usuario, mostrar_titulo=True):
 
     if not lista:
         if not todas:
-            ui.estado_vacio("Todavía no hay órdenes de trabajo.", "Creá la primera con «+ Nueva OT».")
+            ui.estado_vacio("Todavía no hay órdenes de trabajo.", None if lectura else "Creá la primera con «+ Nueva OT».")
         else:
             ui.estado_vacio("No hay OTs con este filtro.", "Probá con «Abiertas» o borrá la búsqueda.")
         return
