@@ -356,7 +356,6 @@ def _tarjeta_resumen_diario():
             return
         from database import resumen_diario as R
         from database.conection import supabase
-        from database.email_utils import DESTINATARIOS
         try:
             asunto, html_cuerpo, texto = R.armar_resumen(R.leer_datos(supabase), ui.ahora(),
                                                          st.secrets.get("APP_BASE_URL") or None)
@@ -367,7 +366,7 @@ def _tarjeta_resumen_diario():
             st.markdown(f"**{ui.texto_md(asunto)}**")
             st.text(texto)
         if mandar:
-            para = R.destinatarios_de(st.secrets.get("RESUMEN_PARA"), DESTINATARIOS[:1])
+            para = R.DESTINATARIOS
             try:
                 R.enviar(asunto, html_cuerpo, texto, para, {
                     "user": st.secrets.get("SMTP_USER"), "password": st.secrets.get("SMTP_PASSWORD"),

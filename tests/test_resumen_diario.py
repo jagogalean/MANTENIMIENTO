@@ -74,6 +74,5 @@ def test_leer_datos_con_la_base_en_memoria():
     assert len(d["avisos"]) == 1 and d["cotizaciones"] == [] and d["maquinas"][0]["nombre"] == "Extrusora"
 
 
-def test_destinatarios():
-    assert R.destinatarios_de("a@x.com; b@x.com", ["c@x.com"]) == ["a@x.com", "b@x.com"]
-    assert R.destinatarios_de("", ["c@x.com"]) == ["c@x.com"]
+def test_destinatarios_del_resumen():
+    assert R.DESTINATARIOS == ["mantenimiento@vitopelparaguay.com", "jagogali@gmail.com"]

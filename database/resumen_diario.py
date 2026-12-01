@@ -20,6 +20,9 @@ from email.mime.text import MIMEText
 
 from database import ot_etapas as E
 
+# El resumen diario va SOLO a estas direcciones (los correos de compras y comparativos tienen su propia lista).
+DESTINATARIOS = ["mantenimiento@vitopelparaguay.com", "jagogali@gmail.com"]
+
 DIAS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 COLOR = {"rojo": "#B71C1C", "naranja": "#8A5300", "gris": "#5B6773", "verde": "#1E6B22", "azul": "#0E5A75"}
 
@@ -249,8 +252,3 @@ def enviar(asunto, html_cuerpo, texto, destinatarios, smtp):
         servidor.starttls()
         servidor.login(smtp["user"], smtp["password"])
         servidor.sendmail(smtp["user"], destinatarios, msg.as_string())
-
-
-def destinatarios_de(valor, por_defecto):
-    lista = [d.strip() for d in str(valor or "").replace(";", ",").split(",") if d.strip()]
-    return lista or list(por_defecto)

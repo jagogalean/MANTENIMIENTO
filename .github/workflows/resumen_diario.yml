@@ -28,5 +28,4 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
-          RESUMEN_PARA: ${{ secrets.RESUMEN_PARA }}
           APP_BASE_URL: ${{ secrets.APP_BASE_URL }}
