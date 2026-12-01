@@ -7,6 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from database import cotizaciones_db as db
+from database import ot_etapas as OE
 from database.conection import get_solicitudes_compra
 from database.cotizaciones_ia import extraer_datos_cotizacion, generar_borrador_analisis
 from database.cotizaciones_informe import (
@@ -69,6 +70,7 @@ def _reset_todo():
         st.session_state[clave] = ""
     st.session_state["cmp_maquina"] = "No aplica"
     st.session_state["cmp_solicitud"] = "Ninguna"
+    st.session_state["cmp_ot_sel"] = None
     st.session_state["cmp_tc_ref"] = 0.0      # el tipo de cambio cambia todos los días: se pide de nuevo
     st.session_state["cmp_tc_fuente"] = ""
     st.session_state.pop("cmp_prov_rec", None)
@@ -187,6 +189,21 @@ def _render_nuevo(usuario):
     ss.setdefault("cmp_cargo", "Coordinador de Mantenimiento")
     ss.setdefault("cmp_tc_ref", 0.0)
     ss.setdefault("cmp_tc_fuente", "")
+    ss.setdefault("cmp_ot_sel", None)
+
+    # Llegó desde una OT («Armar comparativo formal»): se precarga todo lo que ya estaba cargado allá.
+    desde_ot = ss.pop("cmp_desde_ot", None)
+    if desde_ot:
+        _reset_todo()
+        ss["cmp_objeto"] = desde_ot.get("objeto") or ""
+        ss["cmp_descripcion"] = desde_ot.get("descripcion") or ""
+        if desde_ot.get("maquina"):
+            ss["cmp_maquina"] = desde_ot["maquina"]
+        ss["cmp_cotis"] = list(desde_ot.get("cotis") or [])
+        ss["cmp_ot_sel"] = desde_ot.get("ot_id")
+        ss["cmp_flash"] = ("info", f"Comparativo para {desde_ot.get('codigo')}: se cargaron {len(ss['cmp_cotis'])} "
+                                   "cotizaciones de la OT. Revisá el IVA de cada una (por defecto: IVA 10 % incluido) "
+                                   "y completá el tipo de cambio.")
 
     # Mensaje de lo último que se guardó/envió
     flash = ss.pop("cmp_flash", None)
@@ -219,9 +236,19 @@ def _render_nuevo(usuario):
     if ss["cmp_solicitud"] not in opciones_solicitud:
         ss["cmp_solicitud"] = "Ninguna"
 
-    c1, c2 = st.columns(2)
+    ots_abiertas = {o["id"]: o for o in ss.get("ots", []) if OE.esta_abierta(o)}
+    if ss["cmp_ot_sel"] is not None and ss["cmp_ot_sel"] not in ots_abiertas:
+        ss["cmp_ot_sel"] = None
+    mapa_maq_id = {m["id"]: m.get("nombre") for m in maquinas}
+
+    c1, c2, c3 = st.columns(3)
     c1.selectbox("Máquina relacionada (opcional)", opciones_maquina, key="cmp_maquina")
     c2.selectbox("Vincular a una Solicitud de Compra (opcional)", opciones_solicitud, key="cmp_solicitud")
+    c3.selectbox("Vincular a una OT (opcional)", [None] + list(ots_abiertas), key="cmp_ot_sel",
+                 format_func=lambda i: "Ninguna" if i is None else
+                 f"{ots_abiertas[i].get('codigo')} — {mapa_maq_id.get(ots_abiertas[i].get('maquina_id'), '?')}",
+                 help="Al enviar el informe, las cotizaciones quedan en la OT (sin cargarlas de nuevo), "
+                      "con la recomendada marcada, y la OT pasa a «Por aprobar» de gerencia.")
 
     # ---------- 2. Agregar cotizaciones ----------
     st.markdown("---")
@@ -475,6 +502,7 @@ def _guardar_y_enviar(usuario, cotis, ordenadas, armar_informe, mapa_solicitudes
             "elaborado_por": informe["elaborado_por"],
             "cargo": informe["cargo"],
             "fecha_informe": informe["fecha"].isoformat(),
+            "ot_id": ss.get("cmp_ot_sel"),
         })
     except Exception as e:
         return {"error_fatal": f"❌ No se pudo guardar el comparativo: {e}"}
@@ -524,6 +552,17 @@ def _guardar_y_enviar(usuario, cotis, ordenadas, armar_informe, mapa_solicitudes
     except Exception as e:
         email_ok, email_error = False, str(e)
 
+    # Si está vinculado a una OT: las cotizaciones y el informe quedan en la OT y gerencia puede aprobar.
+    ot = next((o for o in ss.get("ots", []) if o.get("id") == ss.get("cmp_ot_sel")), None)
+    if ot:
+        try:
+            from database import ots_servicio as S
+            S.vincular_comparativo(ot, comparativo_id, codigo, cotis, informe["proveedor_recomendado"], usuario,
+                                   pdf, pdf_nombre)
+            avisos.append(f"La OT {ot.get('codigo')} recibió las cotizaciones y quedó esperando la aprobación de gerencia.")
+        except Exception as e:
+            avisos.append(f"⚠️ El comparativo se guardó, pero no se pudo anotar en la OT {ot.get('codigo')}: {e}")
+
     return {"codigo": codigo, "pdf": pdf, "pdf_nombre": pdf_nombre, "email_ok": email_ok,
             "email_error": email_error, "avisos": avisos}
 
@@ -546,6 +585,7 @@ def _render_historial():
     for q in cotizaciones:
         por_comparativo.setdefault(q["comparativo_id"], []).append(q)
 
+    codigos_ot = {o["id"]: o.get("codigo") for o in st.session_state.get("ots", [])}
     filtro = st.selectbox("Filtrar por estado", ["Todos"] + db.ESTADOS, key="hist_cmp_filtro")
     for c in comparativos:
         if filtro != "Todos" and c["estado"] != filtro:
@@ -558,6 +598,7 @@ def _render_historial():
             f"<small>{_esc((c.get('fecha_informe') or '')[:10])} · {len(quotes)} cotización(es) · "
             f"Recomendado: {_esc(c.get('proveedor_recomendado'))}"
             + (f" · Adjudicado: {_esc(c['proveedor_adjudicado'])}" if c.get("proveedor_adjudicado") else "")
+            + (f" · OT: {_esc(codigos_ot.get(c['ot_id'], c['ot_id']))}" if c.get("ot_id") else "")
             + f"</small><br><span style='color:{color}; font-weight:bold;'>Estado: {_esc(c['estado'])}</span>"
             "</div>"
         )

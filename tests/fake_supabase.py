@@ -138,6 +138,9 @@ class Bucket:
         self.db.archivos[(self.nombre, ruta)] = contenido
         return {"path": ruta}
 
+    def download(self, ruta):
+        return self.db.archivos[(self.nombre, ruta)]
+
     def create_signed_url(self, ruta, segundos):
         return {"signedURL": f"https://fake.storage/{self.nombre}/{ruta}"}
 

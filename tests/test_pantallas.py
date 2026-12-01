@@ -217,3 +217,53 @@ def test_expediente_se_ve_en_todas_las_etapas(etapa):
         assert not at.exception, (etapa, usuario["rol"], at.exception)
     if etapa == "por_aprobar":
         assert any(b.label == "Aprobar" for b in at.button)        # gerencia aprueba desde el expediente
+
+
+def test_cotizaciones_de_la_ot_pasan_al_comparativo_y_vuelven_a_la_ot():
+    _base()
+    from database import ots_servicio as S
+    ot = _crear_ot()
+    S.mover_etapa(ot, "cotizando", ADMIN, esperando_a="Electromecánica Pérez")
+    S.agregar_cotizacion(_ot(ot["codigo"]), ADMIN, 7, "Electromecánica Pérez", 3_500_000, plazo="5 días",
+                         archivo=("cot_perez.pdf", b"%PDF-1.4 prueba", "application/pdf"))
+    S.agregar_cotizacion(_ot(ot["codigo"]), ADMIN, None, "Taller Sosa", 4_200_000)
+
+    # 1) Desde la OT: el comparativo arranca precargado (con el archivo)
+    datos = S.datos_para_comparativo(_ot(ot["codigo"]), "Extrusora COEX")
+    assert [c["proveedor"] for c in datos["cotis"]] == ["Electromecánica Pérez", "Taller Sosa"]
+    assert datos["cotis"][0]["archivo_bytes"] == b"%PDF-1.4 prueba" and datos["cotis"][0]["ot_cotizacion_id"]
+
+    def comparativo(usuario):
+        from views.comparativo_cotizaciones import render_comparativo_cotizaciones
+        render_comparativo_cotizaciones(usuario)
+    at = _sesion(AppTest.from_function(comparativo, args=(ADMIN,), default_timeout=30))
+    at.session_state["cmp_desde_ot"] = datos
+    at.run()
+    assert not at.exception, at.exception
+    assert at.session_state["cmp_ot_sel"] == ot["id"]
+    assert len(at.session_state["cmp_cotis"]) == 2
+    assert at.text_input(key="cmp_objeto").value == "Ruido en rodamiento"
+
+    # 2) Al enviar a Compras (con una tercera cotización agregada en el comparativo), todo vuelve a la OT
+    cotis = datos["cotis"] + [{"proveedor": "Industrias Benítez", "monto": 3_900_000, "moneda": "PYG",
+                               "alcance": "Incluye mano de obra", "plazo_entrega": "7 días"}]
+    DB.nueva_fila("comparativos_cotizacion", {"id": 50, "codigo": "INF-2026-0001", "informe_pdf_path": "50/Informe.pdf"})
+    ok, _ = S.vincular_comparativo(_ot(ot["codigo"]), 50, "INF-2026-0001", cotis, "Electromecánica Pérez", ADMIN,
+                                   b"%PDF informe", "Informe_INF-2026-0001.pdf")
+    cots = [c for c in DB.tablas["ot_cotizaciones"] if c["ot_id"] == ot["id"]]
+    assert ok and len(cots) == 3                                   # no se duplicaron las 2 que ya estaban
+    assert [c["proveedor"] for c in cots if c["recomendada"]] == ["Electromecánica Pérez"]
+    assert all(c["comparativo_id"] == 50 for c in cots)
+    fila = _ot(ot["codigo"])
+    assert fila["etapa"] == "por_aprobar" and fila["esperando_a"] == "Gerencia"
+    assert any("INF-2026-0001" in (e.get("texto") or "") and e.get("archivo_path") for e in DB.tablas["ot_eventos"])
+
+    # 3) Gerencia ve la recomendada primero, con el informe
+    def inicio(usuario):
+        from views.inicio import render_inicio
+        render_inicio(usuario, {}, None)
+    at_g = _sesion(AppTest.from_function(inicio, args=(GERENTE,), default_timeout=30), GERENTE).run()
+    assert not at_g.exception, at_g.exception
+    textos = [m.value for m in at_g.markdown]
+    primera = next(t for t in textos if "PYG" in t)
+    assert "Electromecánica Pérez" in primera and "Recomendada" in primera
