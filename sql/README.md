@@ -26,7 +26,7 @@ Para guardarlas acá (una sola vez):
 |---|---|---|
 | `01_ot_expediente.sql` | Etapas de la OT, parada con fechas reales, bitácora (`ot_eventos`), cotizaciones con aprobación de gerencia (`ot_cotizaciones`), código de OT sin duplicados (`siguiente_codigo_ot`) y carpeta privada `ots` | Sí, 30/11/2026 |
 | `02_seguridad_rls.sql` | Activa RLS en las 26 tablas que estaban abiertas al público; cierra la lectura pública de `usuarios` y `maquinas` (las páginas QR usan las vistas `*_publico`) | Sí, 01/12/2026 |
-| `03_seguridad_avisos_qr.sql` | RLS en `solicitudes_falla`: el público solo puede crear avisos «Pendiente» | Sí, 01/12/2026 |
+| `03_seguridad_avisos_qr.sql` | RLS en `solicitudes_falla`: el público solo puede crear avisos «Pendiente» | **Revertida** el 01/12/2026: la app publicada seguía con el código anterior y los avisos QR fallaban. Volver a correrla después de reiniciar la app en Streamlit Cloud y confirmar que un aviso QR llega |
 | `04_comparativo_ot.sql` | Vincula el Comparativo de cotizaciones con la OT (`ot_id`, `comparativo_id`, `recomendada`) | Sí, 01/12/2026 |
 | `05_seguridad_funciones.sql` | Las funciones de stock, OTs y PIN solo se pueden llamar desde la app (clave secreta); las de las rondas QR siguen públicas | Sí, 01/12/2026 |
 
