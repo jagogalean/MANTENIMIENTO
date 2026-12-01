@@ -1,11 +1,11 @@
 import streamlit as st
-from datetime import datetime
 from database.conection import (
     get_solicitudes_compra, insert_solicitud_compra, update_solicitud_compra,
     subir_foto_solicitud_compra, get_repuestos, insert_repuesto, update_repuesto,
     get_repuestos_cached, get_ots, update_ot, get_ots_cached
 )
 from database.email_utils import enviar_email_solicitud_compra
+from views import ui
 
 ESTADOS = ["Pendiente", "Aprobado", "Comprado", "Rechazado"]
 ESTADO_COLOR = {"Pendiente": "#F59E0B", "Aprobado": "#38BDF8", "Comprado": "#10B981", "Rechazado": "#EF4444"}
@@ -15,6 +15,9 @@ MAX_FOTOS = 3
 
 def render_solicitudes_compra(usuario):
     st.title("Solicitudes de compra")
+    mensaje = st.session_state.pop("compras_mensaje", None)
+    if mensaje:
+        st.success(mensaje)
     st.write("Cargá lo que necesitás — se guarda en el sistema, se vincula con OpenOrange / OTs y se manda por correo a Compras en el mismo paso.")
 
     maquinas = st.session_state.get("maquinas", [])
@@ -124,7 +127,7 @@ def render_solicitudes_compra(usuario):
                         "autorizado_por": autorizado_por.strip() or None,
                         "estado": "Pendiente",
                         "solicitante": usuario.get("nombre"),
-                        "fecha_solicitud": datetime.now().isoformat(),
+                        "fecha_solicitud": ui.ahora().isoformat(),
                         "sumado_al_stock": False
                     }
                     creada = insert_solicitud_compra(payload)
@@ -148,9 +151,10 @@ def render_solicitudes_compra(usuario):
                     payload["maquina_nombre"] = maquina_sel if maquina_id else None
                     try:
                         enviar_email_solicitud_compra(payload, fotos_para_email)
-                        st.success("✅ Solicitud guardada y enviada por correo a Compras.")
+                        st.session_state["compras_mensaje"] = "Solicitud guardada y enviada por correo a Compras."
                     except Exception as e:
-                        st.warning(f"⚠️ La solicitud quedó guardada en el sistema, pero no se pudo enviar el correo automáticamente. Avisá a Compras por otro medio. Detalle: {e}")
+                        st.session_state["compras_mensaje"] = ("La solicitud quedó guardada, pero no se pudo enviar el correo. "
+                                                              f"Avisá a Compras por otro medio. Detalle: {e}")
                     st.rerun()
 
     st.markdown("---")
@@ -181,15 +185,15 @@ def render_solicitudes_compra(usuario):
             etiquetas_extra.append(f"Art: {s.get('codigo_articulo_oo')}")
         if ot_cod:
             etiquetas_extra.append(f"OT: {ot_cod}")
-        txt_extra = " · ".join(etiquetas_extra)
+        txt_extra = ui.esc(" · ".join(etiquetas_extra))
 
         st.markdown(f"""
         <div class='industrial-panel' style='border-color:{color_estado};'>
-            <strong>{s.get('item')}</strong> — {s.get('cantidad')} {s.get('unidad') or ''}
-            · <span style='color:{color_prioridad}; font-weight:bold;'>{s.get('prioridad')}</span>
+            <strong>{ui.esc(s.get('item'))}</strong> — {ui.esc(s.get('cantidad'))} {ui.esc(s.get('unidad') or '')}
+            · <span style='color:{color_prioridad}; font-weight:bold;'>{ui.esc(s.get('prioridad'))}</span>
             {f" · <small style='color:#38BDF8;'>[{txt_extra}]</small>" if txt_extra else ""}<br>
-            <small>{'Máquina: ' + m_nombre + ' · ' if m_nombre else ''}Solicitado por: {s.get('solicitante') or '—'} · {s.get('fecha_solicitud', '')[:10]} · Total: {moneda_sc} {monto_sc:,.2f}</small><br>
-            <span style='color:{color_estado}; font-weight:bold;'>Estado: {s.get('estado')}</span>
+            <small>{'Máquina: ' + ui.esc(m_nombre) + ' · ' if m_nombre else ''}Solicitado por: {ui.esc(s.get('solicitante') or '—')} · {ui.esc(str(s.get('fecha_solicitud') or '')[:10])} · Total: {moneda_sc} {monto_sc:,.2f}</small><br>
+            <span style='color:{color_estado}; font-weight:bold;'>Estado: {ui.esc(s.get('estado'))}</span>
             {" · ✅ <em>Ya sumado al Stock</em>" if s.get("sumado_al_stock") else ""}
         </div>
         """, unsafe_allow_html=True)
@@ -302,18 +306,21 @@ def render_solicitudes_compra(usuario):
                                 patch["repuesto_id"] = repuesto_id_elegido
 
                         patch["sumado_al_stock"] = True
-                        patch["fecha_recepcion"] = datetime.now().strftime("%Y-%m-%d")
+                        patch["fecha_recepcion"] = ui.hoy().strftime("%Y-%m-%d")
                         get_repuestos_cached.clear()
                         st.session_state.repuestos = get_repuestos()
 
                     update_solicitud_compra(s.get("id"), patch)
 
-                    # Si estaba vinculada a una OT Bloqueada y ya se compró, ofrecer desbloquearla
-                    if nuevo_estado == "Comprado" and s.get("ot_id"):
-                        update_ot(s.get("ot_id"), {"estado": "Pendiente", "motivo_bloqueo": None})
+                    # Si la compra destraba una OT que estaba BLOQUEADA, vuelve a Pendiente.
+                    # Una OT en ejecución o ya completada no se toca (antes se reabría).
+                    mensaje = "Solicitud actualizada."
+                    if nuevo_estado == "Comprado" and s.get("estado") != "Comprado" and s.get("ot_id"):
+                        ot_vinculada = next((o for o in get_ots() if o.get("id") == s.get("ot_id")), None)
+                        if ot_vinculada and ot_vinculada.get("estado") == "Bloqueada":
+                            update_ot(s.get("ot_id"), {"estado": "Pendiente", "motivo_bloqueo": None})
+                            mensaje += f" La OT {ot_cod} estaba bloqueada y pasó a Pendiente porque ya se compró lo que faltaba."
                         get_ots_cached.clear()
                         st.session_state.ots = get_ots()
-                        st.info(f"🔓 La OT vinculada ({ot_cod}) fue desbloqueada y pasó a estado 'Pendiente' porque ya llegó su repuesto.")
-
-                    st.success("✅ Solicitud actualizada correctamente.")
+                    st.session_state["compras_mensaje"] = mensaje
                     st.rerun()

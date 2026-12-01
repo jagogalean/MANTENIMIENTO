@@ -14,9 +14,14 @@ Reportar falla, Avisos QR y Planes usan estas mismas funciones:
   ejecución y calcula la próxima fecha, venga de la pantalla que venga (H-07),
   y siempre con la misma regla de cadencia (H-13).
 - registrar_ejecucion_plan(): la regla única de "próxima fecha".
-- Máquina parada: se marca con un prefijo en la descripción de la OT, sin
-  cambiar la estructura de la base.
+- Máquina parada: columna `maquina_parada` con las fechas reales de inicio y fin
+  (las OTs viejas con el prefijo de texto se siguen reconociendo).
+- Etapas, bitácora, fotos, cotizaciones con aprobación de gerencia y cierre con
+  datos: la OT es el expediente de la reparación (reglas puras en ot_etapas.py).
 """
+import logging
+import re
+import unicodedata
 from datetime import datetime, timedelta
 
 import streamlit as st
@@ -26,6 +31,10 @@ from database.conection import (
     get_ots_cached, get_repuestos_cached, get_planes, update_plan,
     insert_plan_ejecucion, get_plan_ejecuciones,
 )
+from database import ot_etapas as E
+
+log = logging.getLogger("cmms")
+BUCKET = "ots"
 
 ESTADOS_OT = ["Pendiente", "En Ejecucion", "Bloqueada", "Completada"]
 NOMBRE_ESTADO = {"Pendiente": "Pendiente", "En Ejecucion": "En ejecución", "Bloqueada": "Bloqueada",
@@ -46,7 +55,7 @@ def _ahora():
 # Máquina parada
 # ------------------------------------------------------------------
 def es_parada(ot):
-    return str(ot.get("descripcion") or "").startswith(MARCA_PARADA)
+    return E.es_parada(ot) or str(ot.get("descripcion") or "").startswith(MARCA_PARADA)
 
 
 def con_marca_parada(texto, parada):
@@ -88,6 +97,12 @@ def generar_codigo_ot():
     Nota: todavía no es 100 % a prueba de dos altas en el mismo segundo; para
     eso hace falta una secuencia en PostgreSQL (Etapa 2 del plan técnico).
     """
+    try:
+        codigo = supabase.rpc("siguiente_codigo_ot", {}).execute().data
+        if codigo:
+            return codigo
+    except Exception as e:                       # si la función no existe todavía, se usa el método anterior
+        log.warning("siguiente_codigo_ot no disponible: %s", e)
     prefijo = f"OT-{_ahora().year}-"
     try:
         filas = (supabase.table("ots").select("codigo").like("codigo", f"{prefijo}%")
@@ -117,6 +132,10 @@ def crear_ot(datos, carrito=None):
     """
     codigo = generar_codigo_ot()
     ahora = _ahora()
+    datos = dict(datos)
+    usuario = datos.pop("usuario", None)
+    parada = str(datos.get("descripcion") or "").startswith(MARCA_PARADA) or bool(datos.pop("maquina_parada", False))
+    datos["descripcion"] = con_marca_parada(datos.get("descripcion"), False)
     fila = {
         "codigo": codigo,
         "estado": "Pendiente",
@@ -129,8 +148,17 @@ def crear_ot(datos, carrito=None):
     fila.update(datos)
     if fila.get("estado") == "Completada" and not fila.get("fecha_fin"):
         fila["fecha_fin"] = ahora.isoformat()
+    fila.setdefault("etapa", {"En Ejecucion": "en_reparacion", "Completada": "cerrada"}.get(fila.get("estado"), "nueva"))
+    fila.setdefault("etapa_desde", fila.get("fecha_inicio"))
+    if parada:
+        fila["maquina_parada"] = True
+        fila["fecha_inicio_parada"] = fila.get("fecha_inicio")
     creada = insert_ot(fila)
     ot_id = creada[0]["id"] if creada else None
+    origen = {"operador": "Aviso del operador", "qr_publico": "Aviso por QR", "tecnico": "Aviso del técnico"}.get(
+        fila.get("origen"), "OT creada")
+    registrar_evento(ot_id, "sistema", f"{origen}." + (" Máquina parada." if parada else ""), usuario,
+                     etapa=fila.get("etapa"))
     fallidos = []
     for item in carrito or []:
         try:
@@ -177,9 +205,20 @@ def cambiar_estado(ot, nuevo_estado, motivo_bloqueo=None, extra=None, forzar=Fal
     if forzar and usuario:
         nota = f"[Cierre forzado por {usuario.get('nombre') or 'administrador'} el {ahora:%d/%m/%Y %H:%M}]"
         patch["descripcion"] = f"{ot.get('descripcion') or ''}\n{nota}".strip()
+    if nuevo_estado != ot.get("estado"):         # la etapa acompaña al estado (pantallas clásicas: Mis OTs)
+        patch.setdefault("etapa", {"Pendiente": "nueva", "En Ejecucion": "en_reparacion",
+                                   "Bloqueada": "esperando_repuesto", "Completada": "cerrada"}[nuevo_estado])
+        patch.setdefault("etapa_desde", ahora.isoformat())
+        if recien_completada:
+            patch.update({k: v for k, v in E.patch_parada(ot, False, ahora).items() if k not in patch})
     update_ot(ot.get("id"), patch)
+    if nuevo_estado != ot.get("estado"):
+        registrar_evento(ot.get("id"), "etapa", f"Pasó a «{NOMBRE_ESTADO.get(nuevo_estado)}»"
+                         + (f": {patch['motivo_bloqueo']}" if patch.get("motivo_bloqueo") else ""), usuario,
+                         etapa=patch.get("etapa"))
     if recien_completada:
-        registrar_ejecucion_plan(ot)
+        fin = patch.get("fecha_fin") or ot.get("fecha_fin")
+        registrar_ejecucion_plan(ot, fecha_realizada=_a_fecha(fin))
     refrescar_ots()
     return True, f"{ot.get('codigo')} quedó en «{NOMBRE_ESTADO.get(nuevo_estado, nuevo_estado)}»."
 
@@ -202,10 +241,19 @@ def proxima_fecha_plan(plan, fecha_realizada):
     return nueva
 
 
-def registrar_ejecucion_plan(ot_o_plan, es_plan=False):
+def _a_fecha(valor):
+    try:
+        return datetime.fromisoformat(str(valor).replace("Z", "+00:00")).date()
+    except (TypeError, ValueError):
+        return None
+
+
+def registrar_ejecucion_plan(ot_o_plan, es_plan=False, fecha_realizada=None):
     """Registra la ejecución del plan y mueve su próxima fecha.
 
     Recibe una OT (usa su plan_id) o, con es_plan=True, el plan directamente.
+    fecha_realizada: el día en que de verdad se hizo (por ejemplo, la fecha de cierre
+    cargada en «Cerrar con fecha»). Si no se indica, se toma hoy.
     """
     if es_plan:
         plan = ot_o_plan
@@ -213,11 +261,11 @@ def registrar_ejecucion_plan(ot_o_plan, es_plan=False):
         plan_id = ot_o_plan.get("plan_id")
         if not plan_id:
             return False
-        planes = st.session_state.get("planes") or get_planes()
+        planes = get_planes()            # siempre de la base: la copia de la sesión puede estar vieja
         plan = next((p for p in planes if p.get("id") == plan_id), None)
     if not plan:
         return False
-    hoy = _ahora().date()
+    hoy = fecha_realizada or _ahora().date()
     nueva = proxima_fecha_plan(plan, hoy)
     insert_plan_ejecucion({
         "plan_id": plan.get("id"),
@@ -231,3 +279,204 @@ def registrar_ejecucion_plan(ot_o_plan, es_plan=False):
     })
     refrescar_planes()
     return True
+
+
+# ------------------------------------------------------------------
+# Bitácora y archivos de la OT
+# ------------------------------------------------------------------
+def _nombre_usuario(usuario):
+    if isinstance(usuario, dict):
+        return usuario.get("nombre") or usuario.get("email")
+    return usuario
+
+
+def registrar_evento(ot_id, tipo, texto, usuario=None, etapa=None, archivo_path=None):
+    """Anota algo en la bitácora de la OT. Si falla, no frena la operación principal."""
+    if not ot_id:
+        return None
+    try:
+        return supabase.table("ot_eventos").insert({
+            "ot_id": ot_id, "tipo": tipo, "texto": texto, "usuario": _nombre_usuario(usuario),
+            "etapa": etapa, "archivo_path": archivo_path,
+        }).execute().data
+    except Exception as e:
+        log.warning("No se pudo registrar el evento de la OT %s: %s", ot_id, e)
+        return None
+
+
+def listar_eventos(ot_id):
+    return (supabase.table("ot_eventos").select("*").eq("ot_id", ot_id)
+            .order("creado_en", desc=True).execute().data) or []
+
+
+def _nombre_archivo_seguro(nombre):
+    base = unicodedata.normalize("NFKD", nombre or "").encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._") or "archivo"
+
+
+def subir_archivo(ot_id, nombre, contenido, content_type):
+    """Sube una foto o PDF a la carpeta privada de la OT y devuelve su ruta."""
+    ruta = f"{ot_id}/{_ahora():%Y%m%d_%H%M%S}_{_nombre_archivo_seguro(nombre)}"
+    supabase.storage.from_(BUCKET).upload(ruta, contenido, {"content-type": content_type or "application/octet-stream"})
+    return ruta
+
+
+def url_archivo(ruta, segundos=3600):
+    """Enlace temporal para ver un archivo privado de la OT."""
+    try:
+        r = supabase.storage.from_(BUCKET).create_signed_url(ruta, segundos)
+        return r.get("signedURL") or r.get("signedUrl") or r.get("signed_url")
+    except Exception as e:
+        log.warning("No se pudo firmar %s: %s", ruta, e)
+        return None
+
+
+def agregar_nota(ot, texto, usuario, archivos=()):
+    """Nota de bitácora con fotos o PDFs opcionales. archivos: [(nombre, bytes, content_type)]."""
+    texto = (texto or "").strip()
+    subidos = 0
+    for nombre, contenido, tipo in archivos:
+        ruta = subir_archivo(ot["id"], nombre, contenido, tipo)
+        registrar_evento(ot["id"], "foto", texto or None, usuario, etapa=E.etapa_de(ot), archivo_path=ruta)
+        subidos += 1
+        texto = ""                                  # el texto va solo con la primera foto
+    if texto:
+        registrar_evento(ot["id"], "nota", texto, usuario, etapa=E.etapa_de(ot))
+    return subidos
+
+
+# ------------------------------------------------------------------
+# Etapas, parada y cierre
+# ------------------------------------------------------------------
+def mover_etapa(ot, etapa, usuario, esperando_a=None, fecha_prometida=None, nota=None, extra=None):
+    """Pasa la OT a otra etapa con todas las reglas. Devuelve (ok, mensaje)."""
+    estado = E.ESTADO_DE[etapa]
+    if estado != ot.get("estado"):
+        error = validar_cambio_estado(ot, estado, motivo_bloqueo="-")
+        if error:
+            return False, error
+    ahora = _ahora()
+    patch = E.patch_etapa(ot, etapa, ahora, esperando_a=esperando_a, fecha_prometida=fecha_prometida)
+    patch.update(extra or {})
+    update_ot(ot["id"], patch)
+    texto = f"Pasó a «{E.NOMBRE[etapa]}»"
+    if patch.get("esperando_a"):
+        texto += f" · esperando a {patch['esperando_a']}"
+    if patch.get("fecha_prometida"):
+        texto += f" · prometido para el {datetime.fromisoformat(str(patch['fecha_prometida'])):%d/%m/%Y}"
+    if nota:
+        texto += f". {nota.strip()}"
+    registrar_evento(ot["id"], "etapa", texto, usuario, etapa=etapa)
+    if estado == "Completada" and ot.get("estado") != "Completada":
+        fin = patch.get("fecha_fin") or ot.get("fecha_fin")
+        registrar_ejecucion_plan(ot, fecha_realizada=_a_fecha(fin))
+    refrescar_ots()
+    return True, f"{ot.get('codigo')} pasó a «{E.NOMBRE[etapa]}»."
+
+
+def cambiar_parada(ot, parada, usuario):
+    patch = E.patch_parada(ot, parada, _ahora())
+    if not patch:
+        return
+    update_ot(ot["id"], patch)
+    registrar_evento(ot["id"], "sistema", "Máquina parada." if parada else
+                     f"La máquina volvió a funcionar ({patch.get('horas_paro', 0):.1f} h de parada).", usuario,
+                     etapa=E.etapa_de(ot))
+    refrescar_ots()
+
+
+def actualizar_espera(ot, usuario, esperando_a, fecha_prometida):
+    patch = {"esperando_a": (esperando_a or "").strip() or None,
+             "fecha_prometida": fecha_prometida.isoformat() if fecha_prometida else None}
+    update_ot(ot["id"], patch)
+    registrar_evento(ot["id"], "nota", f"Esperando a {patch['esperando_a'] or '—'}"
+                     + (f", prometido para el {fecha_prometida:%d/%m/%Y}" if fecha_prometida else ""), usuario,
+                     etapa=E.etapa_de(ot))
+    refrescar_ots()
+
+
+def cerrar_trabajo(ot, usuario, trabajo_realizado, causa=None, horas=None, falta_factura=False):
+    """Termina el trabajo: guarda qué se hizo y, si no falta la factura, cierra la OT."""
+    extra = {"trabajo_realizado": (trabajo_realizado or "").strip() or None, "causa": causa or None}
+    if horas:
+        extra["horas_trabajadas"] = float(horas)
+    nota = "Trabajo realizado: " + extra["trabajo_realizado"] if extra["trabajo_realizado"] else None
+    return mover_etapa(ot, "por_facturar" if falta_factura else "cerrada", usuario, nota=nota, extra=extra)
+
+
+def cargar_factura(ot, usuario, monto, numero, archivo=None):
+    """Registra la factura del tercero y cierra la OT."""
+    extra = {"tipo_ejecucion": "tercerizado", "costo_factura_tercero": float(monto or 0),
+             "numero_factura": (numero or "").strip() or None}
+    if archivo:
+        ruta = subir_archivo(ot["id"], *archivo)
+        registrar_evento(ot["id"], "foto", f"Factura {extra['numero_factura'] or ''}".strip(), usuario,
+                         etapa=E.etapa_de(ot), archivo_path=ruta)
+    return mover_etapa(ot, "cerrada", usuario, nota=f"Factura cargada por Gs. {float(monto or 0):,.0f}".replace(",", "."),
+                       extra=extra)
+
+
+# ------------------------------------------------------------------
+# Cotizaciones y aprobación de gerencia
+# ------------------------------------------------------------------
+def listar_cotizaciones(ot_id=None, estado=None):
+    q = supabase.table("ot_cotizaciones").select("*").order("creado_en", desc=True)
+    if ot_id is not None:
+        q = q.eq("ot_id", ot_id)
+    if estado:
+        q = q.eq("estado", estado)
+    return q.execute().data or []
+
+
+def agregar_cotizacion(ot, usuario, proveedor_id, proveedor, monto, moneda="PYG", detalle=None, plazo=None, archivo=None):
+    ruta = subir_archivo(ot["id"], *archivo) if archivo else None
+    fila = supabase.table("ot_cotizaciones").insert({
+        "ot_id": ot["id"], "proveedor_id": proveedor_id, "proveedor": proveedor, "monto": float(monto or 0),
+        "moneda": moneda, "detalle": (detalle or "").strip() or None, "plazo": (plazo or "").strip() or None,
+        "archivo_path": ruta, "creado_por": _nombre_usuario(usuario),
+    }).execute().data
+    registrar_evento(ot["id"], "cotizacion", f"Cotización de {proveedor}: {moneda} {float(monto or 0):,.0f}"
+                     .replace(",", "."), usuario, etapa=E.etapa_de(ot), archivo_path=ruta)
+    return fila
+
+
+def enviar_a_aprobacion(ot, usuario):
+    pendientes = listar_cotizaciones(ot["id"], "Por aprobar")
+    if not pendientes:
+        return False, "Cargá al menos una cotización antes de enviarla a gerencia."
+    return mover_etapa(ot, "por_aprobar", usuario, esperando_a="Gerencia",
+                       nota=f"{len(pendientes)} cotización(es) enviada(s) a gerencia.")
+
+
+def decidir_cotizacion(cotizacion, ot, aprobar, usuario, motivo=None, en_nombre_de=None):
+    """Aprueba o rechaza una cotización y mueve la OT.
+
+    en_nombre_de: cuando el coordinador registra una aprobación que gerencia dio por otro medio.
+    """
+    ahora = _ahora()
+    quien = _nombre_usuario(usuario)
+    if en_nombre_de:
+        quien = f"{en_nombre_de} (registrado por {quien})"
+    supabase.table("ot_cotizaciones").update({
+        "estado": "Aprobada" if aprobar else "Rechazada", "decidido_por": quien,
+        "decidido_en": ahora.isoformat(), "motivo": (motivo or "").strip() or None,
+    }).eq("id", cotizacion["id"]).execute()
+    monto = f"{cotizacion.get('moneda') or 'PYG'} {float(cotizacion.get('monto') or 0):,.0f}".replace(",", ".")
+    if aprobar:
+        otras = [c for c in listar_cotizaciones(ot["id"], "Por aprobar") if c["id"] != cotizacion["id"]]
+        for c in otras:
+            supabase.table("ot_cotizaciones").update({
+                "estado": "Rechazada", "decidido_por": quien, "decidido_en": ahora.isoformat(),
+                "motivo": "Se aprobó otra cotización"}).eq("id", c["id"]).execute()
+        registrar_evento(ot["id"], "aprobacion", f"Aprobada por {quien}: {cotizacion.get('proveedor')} · {monto}"
+                         + (f". {motivo}" if motivo else ""), usuario, etapa=E.etapa_de(ot))
+        extra = {"responsable": "tercero", "tipo_ejecucion": "tercerizado"}
+        if cotizacion.get("proveedor_id"):
+            extra["proveedor_id"] = cotizacion["proveedor_id"]
+        return mover_etapa(ot, "programada", usuario, esperando_a=cotizacion.get("proveedor"), extra=extra)
+    registrar_evento(ot["id"], "aprobacion", f"Rechazada por {quien}: {cotizacion.get('proveedor')} · {monto}"
+                     + (f". Motivo: {motivo}" if motivo else ""), usuario, etapa=E.etapa_de(ot))
+    if E.etapa_de(ot) == "por_aprobar" and not listar_cotizaciones(ot["id"], "Por aprobar"):
+        return mover_etapa(ot, "cotizando", usuario, nota="Gerencia rechazó la cotización: hay que volver a cotizar.")
+    refrescar_ots()
+    return True, "Cotización rechazada."

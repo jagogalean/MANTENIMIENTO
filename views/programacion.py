@@ -5,6 +5,7 @@ import streamlit as st
 
 from database import programacion as pg
 from database.conection import get_planes, update_plan
+from views import ui
 
 try:  # presupuesto mensual cargado en el sistema (opcional)
     from database.conection import get_presupuestos_cached
@@ -110,7 +111,7 @@ def render_programacion(usuario, mostrar_titulo=True):
         st.info("Todavía no hay planes preventivos cargados.")
         return
     mapa = {m["id"]: m for m in maquinas}
-    hoy = date.today()
+    hoy = ui.hoy()
 
     if not any(p.get("horas_hombre") or p.get("costo_estimado") for p in planes):
         st.warning(

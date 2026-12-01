@@ -1,0 +1,219 @@
+"""
+Pruebas de pantallas con la base en memoria (tests/fake_supabase.py).
+
+Recorren los flujos reales de la OT como lo haría el coordinador:
+crear, repararla él mismo, pasarla a un tercero, cotizar, aprobar en gerencia,
+facturar y cerrar. Necesitan streamlit instalado (si no está, se saltan).
+"""
+import pytest
+
+st = pytest.importorskip("streamlit")
+from streamlit.testing.v1 import AppTest  # noqa: E402
+
+from tests import fake_supabase  # noqa: E402
+
+DB = fake_supabase.instalar()
+SECRETS = {"SUPABASE_URL": "https://fake.supabase.co", "SUPABASE_KEY": "x", "SUPABASE_ANON_KEY": "x"}
+
+
+def _secretos_de_prueba():
+    """Archivo de secretos falso y temporal (fuera del repositorio) para importar la conexión."""
+    import os
+    import tempfile
+    from streamlit import config
+    ruta = os.path.join(tempfile.mkdtemp(), "secrets.toml")
+    with open(ruta, "w") as f:
+        f.write("".join(f'{k} = "{v}"\n' for k, v in SECRETS.items()))
+    config.set_option("secrets.files", [ruta])
+
+
+_secretos_de_prueba()
+ADMIN = {"id": "u1", "nombre": "Coordinador", "rol": "admin", "tecnico_id": None}
+GERENTE = {"id": "u2", "nombre": "Gerente", "rol": "gerente"}
+
+
+def _base():
+    DB.tablas.clear()
+    DB.contador_ot = 0
+    DB.nueva_fila("maquinas", {"id": 1, "nombre": "Extrusora COEX", "codigo": "EXT-01", "criticidad": "A",
+                               "costo_hora_parada": 1_000_000, "seccion": "COEX"})
+    DB.nueva_fila("terceros", {"id": 7, "contacto": "Electromecánica Pérez", "nombre": "Motores", "telefono": "0981 123456"})
+
+
+def _sesion(at, usuario=ADMIN):
+    for k, v in SECRETS.items():
+        at.secrets[k] = v
+    from database import conection as C
+    at.session_state["maquinas"] = C.get_maquinas()
+    at.session_state["terceros"] = C.get_terceros()
+    at.session_state["ots"] = C.get_ots()
+    for k in ("tecnicos", "repuestos", "ot_repuestos", "planes", "plan_ejecuciones", "plan_actividades", "fallas",
+              "checklists", "documentos"):
+        at.session_state[k] = []
+    at.session_state["usuario_actual"] = usuario
+    return at
+
+
+def _pantalla_ots(usuario=ADMIN):
+    def app(usuario):
+        from views.ots import render_ots
+        render_ots(usuario)
+    return _sesion(AppTest.from_function(app, args=(usuario,), default_timeout=30), usuario)
+
+
+def _crear_ot(**extra):
+    from database import ots_servicio as S
+    import streamlit as st_mod
+    st_mod.session_state.clear()
+    st_mod.session_state["ots"] = []
+    codigo, _ = S.crear_ot({"maquina_id": 1, "tipo_mantenimiento": "Correctivo", "descripcion": "Ruido en rodamiento",
+                            "estado": "Pendiente", "tecnico_id": None, **extra})
+    return next(o for o in DB.tablas["ots"] if o["codigo"] == codigo)
+
+
+def _boton(at, texto):
+    return next(b for b in at.button if b.label == texto)
+
+
+def _ot(codigo):
+    return next(o for o in DB.tablas["ots"] if o["codigo"] == codigo)
+
+
+def test_lista_vacia_y_alta_rapida_con_maquina_parada():
+    _base()
+    at = _pantalla_ots().run()
+    assert not at.exception
+    assert any("Todavía no hay órdenes" in i.value for i in at.info)
+    ot = _crear_ot(descripcion="[MÁQUINA PARADA] Se cortó la correa")
+    assert ot["maquina_parada"] is True and ot["fecha_inicio_parada"]
+    assert ot["descripcion"] == "Se cortó la correa"          # la marca de texto ya no se guarda
+    assert ot["etapa"] == "nueva" and ot["codigo"].endswith("-0001")
+    assert any(e["ot_id"] == ot["id"] for e in DB.tablas["ot_eventos"])
+
+
+def test_camino_lo_reparo_yo_hasta_cerrar():
+    _base()
+    ot = _crear_ot(maquina_parada=True)
+    at = _pantalla_ots()
+    at.session_state["ot_sel_codigo"] = ot["codigo"]
+    at.run()
+    assert not at.exception, at.exception
+    _boton(at, "Lo reparo yo").click().run()
+    assert _ot(ot["codigo"])["etapa"] == "en_reparacion"
+    assert _ot(ot["codigo"])["estado"] == "En Ejecucion"
+
+    at.session_state["ot_sel_codigo"] = ot["codigo"]
+    at.run()
+    _boton(at, "Terminado: a prueba").click().run()
+    assert _ot(ot["codigo"])["etapa"] == "en_prueba"
+
+    # Cierre con datos (la ventana de cierre)
+    from database import ots_servicio as S
+    ok, _ = S.cerrar_trabajo(_ot(ot["codigo"]), ADMIN, "Se cambió el rodamiento 6204", "Desgaste normal", 2.5)
+    fila = _ot(ot["codigo"])
+    assert ok and fila["etapa"] == "cerrada" and fila["estado"] == "Completada" and fila["fecha_fin"]
+    assert fila["maquina_parada"] is False and fila["horas_paro"] >= 0       # la parada se cerró sola
+    assert fila["trabajo_realizado"].startswith("Se cambió") and fila["horas_trabajadas"] == 2.5
+
+
+def test_camino_tercero_cotizacion_aprobacion_gerencia_y_factura():
+    _base()
+    from database import ots_servicio as S
+    ot = _crear_ot()
+    ok, _ = S.mover_etapa(ot, "cotizando", ADMIN, esperando_a="Electromecánica Pérez",
+                          extra={"responsable": "tercero", "proveedor_id": 7})
+    assert ok and _ot(ot["codigo"])["estado"] == "Bloqueada"
+
+    # El expediente en Cotizando muestra WhatsApp al proveedor y permite enviar a gerencia
+    at = _pantalla_ots()
+    at.session_state["ot_sel_codigo"] = ot["codigo"]
+    at.run()
+    assert not at.exception, at.exception
+    assert _boton(at, "Enviar a gerencia").disabled                    # sin cotizaciones todavía
+
+    S.agregar_cotizacion(_ot(ot["codigo"]), ADMIN, 7, "Electromecánica Pérez", 3_500_000, plazo="5 días")
+    S.agregar_cotizacion(_ot(ot["codigo"]), ADMIN, None, "Taller Sosa", 4_200_000)
+    ok, _ = S.enviar_a_aprobacion(_ot(ot["codigo"]), ADMIN)
+    assert ok and _ot(ot["codigo"])["etapa"] == "por_aprobar" and _ot(ot["codigo"])["esperando_a"] == "Gerencia"
+
+    # Gerencia aprueba desde su Inicio
+    def inicio(usuario):
+        from views.inicio import render_inicio
+        render_inicio(usuario, {}, None)
+    at_g = _sesion(AppTest.from_function(inicio, args=(GERENTE,), default_timeout=30), GERENTE)
+    at_g.run()
+    assert not at_g.exception, at_g.exception
+    aprobar = [b for b in at_g.button if b.label == "Aprobar"]
+    assert len(aprobar) == 2
+    aprobar[0].click().run()
+    cots = DB.tablas["ot_cotizaciones"]
+    assert sorted(c["estado"] for c in cots) == ["Aprobada", "Rechazada"]
+    aprobada = next(c for c in cots if c["estado"] == "Aprobada")
+    assert aprobada["decidido_por"] == "Gerente" and aprobada["decidido_en"]
+    fila = _ot(ot["codigo"])
+    assert fila["etapa"] == "programada" and fila["responsable"] == "tercero"
+
+    # El tercero trabaja, termina y falta la factura
+    S.mover_etapa(_ot(ot["codigo"]), "en_reparacion", ADMIN)
+    S.cerrar_trabajo(_ot(ot["codigo"]), ADMIN, "Rebobinado del motor", falta_factura=True)
+    assert _ot(ot["codigo"])["etapa"] == "por_facturar" and _ot(ot["codigo"])["estado"] == "Completada"
+    S.cargar_factura(_ot(ot["codigo"]), ADMIN, aprobada["monto"], "001-001-0001234")
+    fila = _ot(ot["codigo"])
+    assert fila["etapa"] == "cerrada" and fila["costo_factura_tercero"] == aprobada["monto"]
+    tipos = [e["tipo"] for e in DB.tablas["ot_eventos"] if e["ot_id"] == fila["id"]]
+    assert "aprobacion" in tipos and tipos.count("cotizacion") == 2
+
+
+def test_inicio_del_coordinador_muestra_esperando_a_otros():
+    _base()
+    from database import ots_servicio as S
+    ot = _crear_ot()
+    S.mover_etapa(ot, "cotizando", ADMIN, esperando_a="Electromecánica Pérez", fecha_prometida="2020-01-01")
+
+    def inicio(usuario):
+        from views.inicio import render_inicio
+        render_inicio(usuario, {}, [])
+    at = _sesion(AppTest.from_function(inicio, args=(ADMIN,), default_timeout=30))
+    at.run()
+    assert not at.exception, at.exception
+    assert any("Esperando a otros" in s.value for s in at.subheader)
+
+
+def test_bitacora_con_nota():
+    _base()
+    ot = _crear_ot()
+    at = _pantalla_ots()
+    at.session_state["ot_sel_codigo"] = ot["codigo"]
+    at.run()
+    at.text_area[0].input("Llamé a Pérez, viene el jueves").run()
+    _boton(at, "Agregar").click().run()
+    assert not at.exception, at.exception
+    assert any(e.get("texto") == "Llamé a Pérez, viene el jueves" for e in DB.tablas["ot_eventos"])
+
+
+def test_app_completa_arranca_para_el_coordinador():
+    _base()
+    at = AppTest.from_file("../app.py", default_timeout=60)
+    for k, v in SECRETS.items():
+        at.secrets[k] = v
+    at.session_state["usuario_actual"] = ADMIN
+    at.run()
+    assert not at.exception, at.exception
+    assert any(b.label == "Nueva OT" for b in at.sidebar.button)
+
+
+@pytest.mark.parametrize("etapa", ["nueva", "diagnostico", "cotizando", "por_aprobar", "esperando_repuesto",
+                                   "programada", "en_reparacion", "en_prueba", "por_facturar", "cerrada"])
+def test_expediente_se_ve_en_todas_las_etapas(etapa):
+    _base()
+    from database import ots_servicio as S
+    ot = _crear_ot(maquina_parada=True, responsable="tercero", proveedor_id=7)
+    S.agregar_cotizacion(ot, ADMIN, 7, "Electromecánica Pérez", 1_000_000)
+    S.mover_etapa(ot, etapa, ADMIN, esperando_a="Electromecánica Pérez", fecha_prometida="2020-01-01")
+    for usuario in (ADMIN, GERENTE):
+        at = _pantalla_ots(usuario)
+        at.session_state["ot_sel_codigo"] = ot["codigo"]
+        at.run()
+        assert not at.exception, (etapa, usuario["rol"], at.exception)
+    if etapa == "por_aprobar":
+        assert any(b.label == "Aprobar" for b in at.button)        # gerencia aprueba desde el expediente
