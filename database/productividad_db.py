@@ -64,25 +64,9 @@ def listar_todo(desde=None, hasta=None):
 
 
 def construir_payload(turno, evaluacion, rechazos, usuario, turno_id=None):
-    """
-    Arma lo que recibe la función prod_guardar_turno de Supabase. 'evaluacion' es el resultado de
-    productividad_logica.evaluar_formulario (con los setups y paradas ya ubicados en fecha y hora).
-    """
-    iso = lambda v: v.isoformat() if v is not None else None
-    return {
-        "id": turno_id,
-        "fecha": iso(turno["fecha"]), "hora_inicio": turno["hora_inicio"].strftime("%H:%M:%S"), "hora_fin": turno["hora_fin"].strftime("%H:%M:%S"),
-        "op": str(turno["op"]).strip(), "item": (turno.get("item") or "").strip(), "operador": turno["operador"],
-        "producto": (turno.get("producto") or "").strip(), "ancho_cm": turno.get("ancho_cm"), "espesor_um": turno.get("espesor_um"),
-        "densidad": turno.get("densidad"), "familia": turno.get("familia"), "maquina": turno.get("maquina"), "barrera": turno.get("barrera"),
-        "color": turno.get("color"), "kg_producidos": turno.get("kg_producidos") or 0, "scrap_refile_kg": turno.get("scrap_refile_kg") or 0,
-        "observaciones": (turno.get("observaciones") or "").strip(), "usuario": (usuario or {}).get("nombre"),
-        "setups": [{"tipo": s.get("tipo"), "inicio": s["inicio"].isoformat(), "fin": s["fin"].isoformat(),
-                    "scrap_kg": s.get("scrap_kg") or 0, "observaciones": (s.get("observaciones") or "").strip()} for s in evaluacion["setups"]],
-        "paradas": [{"tipo_falla": p.get("tipo_falla"), "sistema": p.get("sistema") or "", "detalle": (p.get("detalle") or "").strip(),
-                     "categoria": p.get("categoria") or "", "inicio": p["inicio"].isoformat(), "fin": p["fin"].isoformat()} for p in evaluacion["paradas"]],
-        "rechazos": [{"kg": r.get("kg") or 0, "motivo": r.get("motivo")} for r in rechazos if (r.get("kg") or 0) > 0 or r.get("motivo")],
-    }
+    """Arma lo que recibe prod_guardar_turno (la lógica vive en database/planillas_auto.py, compartida con la carga automática)."""
+    from database.planillas_auto import payload_turno
+    return payload_turno(turno, evaluacion, rechazos, (usuario or {}).get("nombre"), turno_id)
 
 
 def guardar_turno(payload):

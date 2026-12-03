@@ -8,11 +8,8 @@ TABLA = "produccion_planillas"
 
 def publicar(datos, archivo, usuario):
     """Guarda una nueva versión de la planilla. Ventas siempre ve la última."""
-    fila = {"archivo": archivo, "cargado_por": usuario,
-            "pedidos": datos["pedidos"], "desarrollos": datos["desarrollos"],
-            "resumen": {"pedidos": len(datos["pedidos"]["filas"]), "desarrollos": len(datos["desarrollos"]["filas"]),
-                        "avisos": datos.get("avisos", [])}}
-    supabase.table(TABLA).insert(fila).execute()
+    from database.planillas_auto import fila_planificacion
+    supabase.table(TABLA).insert(fila_planificacion(datos, archivo, usuario)).execute()
     ultima.clear()
     historial.clear()
 
