@@ -15,6 +15,17 @@ from datetime import date, datetime, time
 
 HOJAS = {"pedidos": "Pedidos", "desarrollos": "Desarrollos"}
 
+# La «PROGRAMACIÓN EXTRUSIÓN VITOPEL PY» (de donde sale la Planificación) trae las mismas filas en las
+# hojas PEDIDO y DESARROLLOS COMERCIALES, pero con ~50 columnas internas (recetas, facturas, máquinas...).
+# Si se sube ese archivo, se toman esas hojas y solo las columnas que muestra la Planificación.
+HOJAS_ALTERNATIVAS = {"pedidos": "pedido", "desarrollos": "desarrollos comerciales"}
+COLUMNAS_PLANIFICACION = {
+    "pedidos": ["cliente", "oc", "solicitado", "producido", "pendiente", "entregado", "disponible", "estado_entrega",
+                "codigo", "referencia", "inicio", "fin", "fin_real", "proceso"],
+    "desarrollos": ["cliente", "oc", "solicitado", "producido", "pendiente", "entregado", "disponible", "proceso",
+                    "codigo", "referencia", "inicio", "fin", "fin_real"],
+}
+
 
 def normalizar(texto):
     """'N°  OC' -> 'n oc' ; 'Fecha planificada de finalización' -> 'fecha planificada de finalizacion'."""
@@ -106,6 +117,9 @@ def leer_planilla(contenido: bytes):
     salida, avisos = {}, []
     for clave, titulo in HOJAS.items():
         hoja = por_nombre.get(clave)
+        recortar = hoja is None and HOJAS_ALTERNATIVAS[clave] in por_nombre
+        if recortar:
+            hoja = por_nombre[HOJAS_ALTERNATIVAS[clave]]
         if hoja is None:
             salida[clave] = {"columnas": [], "filas": []}
             avisos.append(f"No se encontró la hoja «{titulo.upper()}»: esa parte queda vacía.")
@@ -117,6 +131,13 @@ def leer_planilla(contenido: bytes):
         mapa = _mapear(columnas)
         if "cliente" not in mapa:
             raise ValueError(f"La hoja «{hoja.title}» no tiene la columna «Cliente» en la primera fila.")
+        if recortar:
+            elegidas = [mapa[c] for c in COLUMNAS_PLANIFICACION[clave] if c in mapa]
+            pares = [(c, i) for c, i in zip(columnas, indices) if c in elegidas]
+            pares.sort(key=lambda p: elegidas.index(p[0]))
+            vistos = set()
+            pares = [p for p in pares if not (p[0] in vistos or vistos.add(p[0]))]
+            columnas, indices = [c for c, _ in pares], [i for _, i in pares]
         filas = []
         for r in filas_excel:
             fila = {col: _valor(r[i] if i < len(r) else None) for col, i in zip(columnas, indices)}

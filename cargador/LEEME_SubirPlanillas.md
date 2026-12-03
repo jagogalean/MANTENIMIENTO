@@ -2,7 +2,7 @@
 
 Con esto, las dos planillas de producción se suben **solas** a la app MANTENIMIENTO cada vez que las guardás:
 
-- **Planilla de Planificación de la Producción**: Ventas ve la versión nueva.
+- **Planilla de Planificación de la Producción** (o la **PROGRAMACIÓN EXTRUSIÓN VITOPEL PY**, de donde sale): Ventas ve la versión nueva.
 - **Productividad**: los turnos pasan a la app. **El Excel manda**: si corregís algo en el Excel, se corrige en la app.
 
 **No es un programa.** Es un archivo de texto que usa PowerShell, que ya viene con Windows. No necesita permisos de administrador.
@@ -16,7 +16,7 @@ Con esto, las dos planillas de producción se suben **solas** a la app MANTENIMI
 
 ## 1. Sincronizar las carpetas con OneDrive (una sola vez)
 
-1. En el navegador, abrí la carpeta **General** del sitio **VitopelPY**, donde está la *Planilla de Planificación de la Producción*.
+1. En el navegador, abrí la carpeta **General** del sitio **VitopelPY**, donde está la *Planilla de Planificación de la Producción*. También sirve la carpeta donde está la *PROGRAMACIÓN EXTRUSIÓN VITOPEL PY*: la app saca de ahí lo mismo (hojas PEDIDO y DESARROLLOS COMERCIALES).
 2. Tocá **Sincronizar** o **Agregar acceso directo a Mis archivos**.
 3. Hacé lo mismo con la carpeta **PRODUCCION Y PLANIFICACION** del sitio **Stargaze-Operaciones**, donde está *Productividad.xlsx*.
 4. En el Explorador de archivos, hacé clic derecho en cada uno de los dos archivos → **Mantener siempre en este dispositivo**.
