@@ -1,0 +1,33 @@
+# Procesa cada 10 minutos las planillas que sube el script de la PC de logística (SubirPlanillas.ps1).
+# Usa los mismos secrets que el resumen diario: SUPABASE_URL y SUPABASE_KEY.
+# La app también las procesa cuando alguien la abre, así que esto es para que esté al día aunque nadie entre.
+name: Procesar planillas recibidas
+
+on:
+  schedule:
+    - cron: "*/10 10-23 * * 1-6"      # lunes a sábado, de 07:00 a 20:59 de Paraguay
+    - cron: "17 0,3,6,9 * * *"        # y algunas vueltas de noche y domingo
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: procesar-planillas
+  cancel-in-progress: false
+
+jobs:
+  procesar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "supabase>=2.3.0" "openpyxl>=3.1"
+      - name: Procesar
+        run: python -m tareas.procesar_planillas
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}

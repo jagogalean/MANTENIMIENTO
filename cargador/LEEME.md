@@ -22,15 +22,27 @@ El programa lee los archivos desde tu PC, así que primero tienen que estar sinc
 
 ## 2. Instalar
 
-1. Creá la carpeta `C:\CargaPlanillas`. Que no esté adentro de OneDrive.
-2. Copiá ahí **CargaPlanillas.exe**.
-3. Abrilo con doble clic.
-   - Si Windows muestra "Windows protegió su PC", tocá **Más información → Ejecutar de todas formas**. Aparece porque el programa es nuevo y no tiene firma digital.
+1. Descomprimí el `.zip` que bajaste de GitHub. Adentro está la carpeta del programa: **CargaPlanillas.exe**, una subcarpeta **_internal**, este LEEME y **SHA256.txt**.
+2. Copiá **todo el contenido** a `C:\CargaPlanillas`. Que no esté adentro de OneDrive.
+   - El `.exe` necesita la carpeta `_internal` al lado: no lo copies solo.
+3. Abrí **CargaPlanillas.exe** con doble clic.
 4. **La primera vez te pide la contraseña** de tu usuario de la app (lcaballero@vitopelparaguay.com).
    - Queda guardada **solo en esta PC**, en el Administrador de credenciales de Windows. No se guarda en ningún archivo.
 5. Aparece un ícono junto al reloj, abajo a la derecha. Si no lo ves, buscalo en la flecha **^**.
 
 Desde ese momento, el programa **arranca solo cada vez que prendés la PC**.
+
+### Si Windows o el antivirus lo frenan
+
+El programa es nuevo y no tiene firma digital, así que Windows puede desconfiar de él. Es una falsa alarma.
+
+| Mensaje | Qué hacer |
+|---|---|
+| **"Windows protegió su PC"** (pantalla azul) | Tocá **Más información → Ejecutar de todas formas**. Pasa solo la primera vez. |
+| **"Se detectó una amenaza"**, o el archivo desapareció | El antivirus de Windows lo puso en cuarentena. Abrí **Seguridad de Windows → Protección contra virus y amenazas → Historial de protección**, buscá CargaPlanillas y tocá **Acciones → Permitir en el dispositivo**. Si eso no aparece (la empresa no lo permite), avisale a Javier. |
+| **"Su administrador bloqueó esta aplicación"** | Es una regla de la empresa. Avisale a Javier. |
+
+Para comprobar que el archivo es el original: en **Propiedades → Detalles** tiene que decir *Vitopel Paraguay - Mantenimiento*, y su huella tiene que coincidir con la de **SHA256.txt**. Para ver la huella, abrí PowerShell y escribí `Get-FileHash C:\CargaPlanillas\CargaPlanillas.exe`.
 
 ## 3. El ícono
 

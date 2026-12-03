@@ -22,7 +22,13 @@ def main():
     url, clave = os.environ.get("SUPABASE_URL"), os.environ.get("SUPABASE_KEY")
     if not url or not clave:
         sys.exit("Faltan SUPABASE_URL y/o SUPABASE_KEY.")
-    datos = R.leer_datos(create_client(url, clave))
+    cliente = create_client(url, clave)
+    try:                                   # primero, las planillas que llegaron de logística (para que el resumen esté al día)
+        from database import planillas_entrantes
+        planillas_entrantes.procesar(cliente)
+    except Exception as e:
+        print(f"No se pudieron procesar las planillas recibidas: {e}")
+    datos = R.leer_datos(cliente)
     asunto, html_cuerpo, texto = R.armar_resumen(datos, R.ahora_paraguay(), os.environ.get("APP_BASE_URL") or None)
     if "--vista-previa" in sys.argv:
         print(asunto, "\n", texto, sep="\n")

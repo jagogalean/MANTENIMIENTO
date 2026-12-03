@@ -1,0 +1,92 @@
+# Prueba SubirPlanillas.ps1 en Windows (PowerShell 5.1 de fábrica y PowerShell 7) contra un Supabase simulado
+# y, si pasa, lo deja para descargar: Actions → «SubirPlanillas (prueba en Windows)» → Artifacts → SubirPlanillas.
+name: SubirPlanillas (prueba en Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "cargador/SubirPlanillas.ps1"
+      - "cargador/LEEME_SubirPlanillas.md"
+      - "tests/servidor_supabase_falso.py"
+      - "tests/crear_planillas_prueba.py"
+      - ".github/workflows/subir_planillas_windows.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  probar:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "openpyxl>=3.1"
+      - name: Probar el script
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = Join-Path $env:RUNNER_TEMP 'prueba'
+          $perfil = Join-Path $base 'perfil'; $estado = Join-Path $base 'estado'; $recibidos = Join-Path $base 'recibidos'
+          New-Item -ItemType Directory -Force -Path $estado | Out-Null
+          python tests/crear_planillas_prueba.py $perfil
+          $servidor = Start-Process python -ArgumentList @('tests/servidor_supabase_falso.py', $recibidos, '8765') -PassThru
+          Start-Sleep -Seconds 3
+
+          function Config($contrasena) {
+            @{ email = 'lcaballero@vitopelparaguay.com'; supabase_url = 'http://127.0.0.1:8765'; clave_publica = 'sb_publishable_prueba'
+               contrasena_cifrada = (ConvertTo-SecureString $contrasena -AsPlainText -Force | ConvertFrom-SecureString) } |
+              ConvertTo-Json | Set-Content (Join-Path $estado 'config.json') -Encoding UTF8
+          }
+          function Correr { $env:USERPROFILE = $perfil
+            & ${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File cargador/SubirPlanillas.ps1 -UnaVez -Carpeta $estado
+            return $LASTEXITCODE }
+          function Recibidos { @(Get-ChildItem $recibidos -File -ErrorAction SilentlyContinue) }
+
+          Config 'secreta'
+          Correr | Out-Host
+          $r = Recibidos
+          Write-Output "Recibidos: $($r.Name -join ', ')"
+          if ($r.Count -ne 2) { throw "Se esperaban 2 planillas subidas y llegaron $($r.Count)" }
+          if (-not ($r.Name -like 'planificacion__CARPETA__*__Planilla_de_Planificacion_de_la_Produccion.xlsx')) { throw 'Nombre de la planificacion inesperado' }
+          if (-not ($r | Where-Object { $_.Name -like 'productividad__CARPETA__*__Productividad.xlsx' })) { throw 'Falta productividad' }
+          $cfg = Get-Content (Join-Path $estado 'config.json') -Raw | ConvertFrom-Json
+          if ($cfg.rutas.productividad -notlike '*PRODUCCION Y PLANIFICACION*') { throw "Tomo el Productividad.xlsx equivocado: $($cfg.rutas.productividad)" }
+
+          Correr | Out-Host
+          if ((Recibidos).Count -ne 2) { throw 'Sin cambios no tenia que volver a subir' }
+
+          Start-Sleep -Seconds 2
+          python tests/crear_planillas_prueba.py $perfil 1250
+          Correr | Out-Host
+          if ((Recibidos).Count -ne 3) { throw 'Despues de guardar la planilla tenia que subirla de nuevo' }
+
+          Config 'otra'
+          Remove-Item (Join-Path $estado 'estado.json')
+          $codigo = Correr
+          if ($codigo[-1] -eq 0 -or (Recibidos).Count -ne 3) { throw 'Con la contrasena mala no tenia que subir nada' }
+          if (-not (Select-String -Path (Join-Path $estado 'subir_planillas.log') -Pattern 'Vigilancia|subida' -Quiet)) { throw 'El registro esta vacio' }
+
+          Stop-Process -Id $servidor.Id -Force
+          Write-Output 'PRUEBA OK'
+          exit 0
+      - name: Preparar la descarga (solo si la prueba pasó)
+        if: matrix.shell == 'powershell'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path entrega | Out-Null
+          Copy-Item cargador/SubirPlanillas.ps1 entrega/
+          Copy-Item cargador/LEEME_SubirPlanillas.md entrega/LEEME.md
+      - uses: actions/upload-artifact@v4
+        if: matrix.shell == 'powershell'
+        with:
+          name: SubirPlanillas
+          path: entrega/
+          retention-days: 90

@@ -182,6 +182,42 @@ def _consumir_repuesto(db, p_ot_id, p_repuesto_id, p_cantidad):
     return None
 
 
+# --- Funciones de la carga de planillas (sql/06 y sql/07), como las llama la app con la clave secreta ---
+def _pendientes(db):
+    return [{"ruta": ruta, "planilla": ruta.split("/")[0], "creado_en": None,
+             "cargado_por": db.duenos.get((b, ruta), "Desconocido")}
+            for (b, ruta) in sorted(db.archivos) if b == "planillas-entrantes"]
+
+
+def _ultima_carga(db, p_planilla):
+    filas = [c for c in db.tablas["cargas_automaticas"] if c["planilla"] == p_planilla and c.get("automatica", True)]
+    return dict(filas[-1]) if filas else None
+
+
+def _turnos_existentes(db, p_desde, p_hasta):
+    return [dict(t) for t in db.tablas["prod_turnos"] if p_desde <= str(t["fecha"]) <= p_hasta]
+
+
+def _guardar_turno(db, p):
+    datos = {k: v for k, v in p.items() if k not in ("setups", "paradas", "rechazos")}
+    if p.get("id"):
+        fila = next(t for t in db.tablas["prod_turnos"] if t["id"] == p["id"])
+        fila.update(datos)
+        return fila["id"]
+    datos.pop("id", None)
+    return db.nueva_fila("prod_turnos", datos)["id"]
+
+
+def _publicar(db, p):
+    return db.nueva_fila("produccion_planillas", dict(p))["id"]
+
+
+def _registrar(db, p_planilla, p_archivo, p_hash, p_resultado, p_equipo=None, p_automatica=True, p_cargado_por=None):
+    return db.nueva_fila("cargas_automaticas", {"planilla": p_planilla, "archivo": p_archivo, "hash": p_hash,
+                                                "resultado": p_resultado, "equipo": p_equipo, "automatica": p_automatica,
+                                                "cargado_por": p_cargado_por or "App"})["id"]
+
+
 class FakeSupabase:
     DEFECTOS = {
         "ots": {"responsable": "yo", "maquina_parada": False},
@@ -195,7 +231,12 @@ class FakeSupabase:
         self._ids = defaultdict(lambda: itertools.count(1))
         self.contador_ot = 0
         self.storage = Storage(self)
-        self.rpcs = {"siguiente_codigo_ot": _siguiente_codigo_ot, "consumir_repuesto": _consumir_repuesto}
+        self.duenos = {}
+        self.rpcs = {"siguiente_codigo_ot": _siguiente_codigo_ot, "consumir_repuesto": _consumir_repuesto,
+                     "planillas_pendientes": _pendientes, "planillas_ultima_carga": _ultima_carga,
+                     "planillas_turnos_existentes": _turnos_existentes, "planillas_categorias_falla": lambda db: {},
+                     "planillas_guardar_turno": _guardar_turno, "planillas_publicar_planificacion": _publicar,
+                     "planillas_registrar_carga": _registrar}
 
     def nueva_fila(self, tabla, datos):
         ahora = datetime.now(timezone.utc).isoformat()

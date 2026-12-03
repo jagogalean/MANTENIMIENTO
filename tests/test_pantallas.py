@@ -382,3 +382,24 @@ def test_produccion_muestra_la_ultima_carga_automatica():
     at = _sesion(AppTest.from_function(app, default_timeout=30)).run()
     assert not at.exception, at.exception
     assert any("12 pedidos · 3 desarrollos" in c.value for c in at.caption)
+
+
+def test_al_abrir_la_app_se_procesan_las_planillas_recibidas(tmp_path):
+    _base()
+    from tests.test_cargador import guardar_productividad
+    from database import cargas_db
+    cargas_db.hay_recibidas.clear()
+    archivo = tmp_path / "p.xlsx"
+    guardar_productividad(archivo, kg=777)
+    ruta = "productividad/20261203T150000__Productividad.xlsx"
+    DB.archivos[("planillas-entrantes", ruta)] = archivo.read_bytes()
+    DB.duenos[("planillas-entrantes", ruta)] = "Luis Caballero"
+    at = AppTest.from_file("../app.py", default_timeout=60)
+    for k, v in SECRETS.items():
+        at.secrets[k] = v
+    at.session_state["usuario_actual"] = ADMIN
+    at.run()
+    assert not at.exception, at.exception
+    assert {t["kg_producidos"] for t in DB.tablas["prod_turnos"]} == {777}
+    assert DB.tablas["cargas_automaticas"][-1]["cargado_por"] == "Luis Caballero"
+    assert not [k for k in DB.archivos if k[0] == "planillas-entrantes"]

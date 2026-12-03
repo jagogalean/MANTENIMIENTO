@@ -30,6 +30,7 @@ Para guardarlas acá (una sola vez):
 | `04_comparativo_ot.sql` | Vincula el Comparativo de cotizaciones con la OT (`ot_id`, `comparativo_id`, `recomendada`) | Sí, 01/12/2026 |
 | `05_seguridad_funciones.sql` | Las funciones de stock, OTs y PIN solo se pueden llamar desde la app (clave secreta); las de las rondas QR siguen públicas | Sí, 01/12/2026 |
 | `06_carga_automatica_planillas.sql` | Carga automática de planillas: funciones `planillas_*` que verifican el rol del usuario, tabla `cargas_automaticas`, `prod_turnos.excel_hash` e índice único (fecha, hora de inicio, operador) | Sí, 03/12/2026 |
+| `07_planillas_entrantes.sql` | Plan B sin programa: carpeta privada `planillas-entrantes` (solo suben logística/planificación), `planillas_pendientes()` para la app y `planillas_registrar_carga` con quién subió el archivo | Sí, 03/12/2026 |
 
 ## Regla a partir de ahora
 

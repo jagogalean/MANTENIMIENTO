@@ -190,6 +190,17 @@ elif not _SOLO_PRODUCCION and time.time() - st.session_state.get("datos_cargados
         _cargar(_TRANSACCIONALES)
     except Exception as _e:                       # sin conexión: se sigue con lo que ya estaba cargado
         logging.getLogger("cmms").warning("No se pudieron refrescar los datos: %s", _e)
+# Planillas que subió el script de la PC de logística: se procesan apenas alguien abre la app
+# (además, GitHub las procesa cada 10 minutos). Ver database/planillas_entrantes.py.
+try:
+    from database import cargas_db
+    if cargas_db.hay_recibidas():
+        with st.spinner("Actualizando las planillas de producción recibidas…"):
+            if cargas_db.procesar_recibidas() and not _SOLO_PRODUCCION:
+                _cargar(_TRANSACCIONALES)
+except Exception as _e:
+    logging.getLogger("cmms").warning("No se pudieron procesar las planillas recibidas: %s", _e)
+
 if "config_empresa" not in st.session_state:
     st.session_state.config_empresa = get_configuracion_empresa() or {}
 
