@@ -60,3 +60,24 @@ def texto_ultima(planilla):
     if c.get("equipo"):
         quien += f" ({c['equipo']})"
     return f"Última carga automática: {cuando} · {quien} · {detalle}"
+
+
+# ------------------------------------------------------------------
+# Planillas que sube el script de PowerShell (ver database/planillas_entrantes.py)
+# ------------------------------------------------------------------
+@st.cache_data(ttl=60, show_spinner=False)
+def hay_recibidas():
+    from database import planillas_entrantes
+    try:
+        return len(planillas_entrantes.pendientes(supabase))
+    except Exception:
+        return 0                       # sin la función todavía (sql/07 sin correr): la app sigue igual
+
+
+def procesar_recibidas():
+    """Procesa lo que llegó. Devuelve True si se guardó algo nuevo."""
+    from database import planillas_entrantes
+    resultado = planillas_entrantes.procesar(supabase)
+    hay_recibidas.clear()
+    ultima.clear()
+    return any(r.get("estado") == "subida" for r in resultado.values())

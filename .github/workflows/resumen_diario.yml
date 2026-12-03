@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install "supabase>=2.3.0"
+      - run: pip install "supabase>=2.3.0" "openpyxl>=3.1"
       - name: Enviar el resumen
         run: python -m tareas.enviar_resumen
         env:

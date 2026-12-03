@@ -1,5 +1,4 @@
 """Tests del programa CargaPlanillas (cargador/nucleo.py) con un Supabase simulado y una carpeta de OneDrive de prueba."""
-import io
 import json
 from datetime import datetime, time, timedelta
 from urllib.parse import urlparse

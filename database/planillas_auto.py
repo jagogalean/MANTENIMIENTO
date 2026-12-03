@@ -155,3 +155,49 @@ def resumen_resultado(plan, guardados, fallas):
             "solo_en_app": len(plan["solo_en_app"]), "avisos": plan["avisos"][:20], "guardados": guardados,
             "desde": plan["desde"].isoformat() if plan["desde"] else None,
             "hasta": plan["hasta"].isoformat() if plan["hasta"] else None}
+
+
+# ------------------------------------------------------------------
+# Subir (lo usan CargaPlanillas.exe y la recepción del script de PowerShell)
+# rpc(funcion, parametros) -> datos: llama a las funciones planillas_* de Supabase.
+# ------------------------------------------------------------------
+def _registrar(rpc, planilla, archivo, h, resultado, equipo, cargado_por=None):
+    parametros = {"p_planilla": planilla, "p_archivo": archivo, "p_hash": h, "p_resultado": resultado, "p_equipo": equipo}
+    if cargado_por:
+        parametros["p_cargado_por"] = cargado_por
+    rpc("planillas_registrar_carga", parametros)
+
+
+def subir_planificacion(rpc, contenido, archivo, cargado_por, h, equipo=None, registrar_como=None):
+    fila = preparar_planificacion(contenido, archivo, cargado_por)
+    rpc("planillas_publicar_planificacion", {"p": fila})
+    resultado = {"pedidos": fila["resumen"]["pedidos"], "desarrollos": fila["resumen"]["desarrollos"],
+                 "avisos": fila["resumen"]["avisos"]}
+    _registrar(rpc, PLANIFICACION, archivo, h, resultado, equipo, registrar_como)
+    return resultado
+
+
+def subir_productividad(rpc, contenido, archivo, cargado_por, h, equipo=None, registrar_como=None, es_error_de_red=None):
+    """Aplica «el Excel manda». es_error_de_red(e): True si el error es de conexión (entonces se corta y se reintenta)."""
+    from datetime import timedelta
+    renglones, desde, hasta = rango_productividad(contenido)
+    if not desde:
+        raise ValueError("La planilla de productividad no tiene turnos con fecha.")
+    existentes = rpc("planillas_turnos_existentes", {"p_desde": (desde - timedelta(days=1)).isoformat(),
+                                                    "p_hasta": (hasta + timedelta(days=1)).isoformat()}) or []
+    categorias = rpc("planillas_categorias_falla", {}) or {}
+    plan = planificar_productividad(contenido, existentes, categorias, cargado_por, renglones=renglones)
+    guardados, fallas = 0, []
+    for op in plan["operaciones"]:
+        if op["accion"] == "igual":
+            continue
+        try:
+            rpc("planillas_guardar_turno", {"p": op["payload"]})
+            guardados += 1
+        except Exception as e:
+            if es_error_de_red and es_error_de_red(e):
+                raise
+            fallas.append({"donde": op["donde"], "accion": op["accion"], "error": str(e)[:200]})
+    resultado = resumen_resultado(plan, guardados, fallas)
+    _registrar(rpc, PRODUCTIVIDAD, archivo, h, resultado, equipo, registrar_como)
+    return resultado

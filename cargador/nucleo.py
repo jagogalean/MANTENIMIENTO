@@ -294,41 +294,12 @@ class Cargador:
         log.info("%s subida: %s", nombre, json.dumps(resultado, ensure_ascii=False, default=str)[:500])
         return {"estado": "subida", "resultado": resultado}
 
-    def _registrar(self, planilla, archivo, h, resultado):
-        self.cliente.rpc("planillas_registrar_carga", {
-            "p_planilla": planilla, "p_archivo": archivo, "p_hash": h, "p_resultado": resultado,
-            "p_equipo": socket.gethostname()})
-
     def _subir_planificacion(self, contenido, archivo, h):
-        fila = A.preparar_planificacion(contenido, archivo, self._quien())
-        self.cliente.rpc("planillas_publicar_planificacion", {"p": fila})
-        resultado = {"pedidos": fila["resumen"]["pedidos"], "desarrollos": fila["resumen"]["desarrollos"],
-                     "avisos": fila["resumen"]["avisos"]}
-        self._registrar(A.PLANIFICACION, archivo, h, resultado)
-        return resultado
+        return A.subir_planificacion(self.cliente.rpc, contenido, archivo, self._quien(), h, socket.gethostname())
 
     def _subir_productividad(self, contenido, archivo, h):
-        renglones, desde, hasta = A.rango_productividad(contenido)
-        if not desde:
-            raise ValueError("La planilla de productividad no tiene turnos con fecha.")
-        existentes = self.cliente.rpc("planillas_turnos_existentes", {
-            "p_desde": (desde - timedelta(days=1)).isoformat(), "p_hasta": (hasta + timedelta(days=1)).isoformat()}) or []
-        categorias = self.cliente.rpc("planillas_categorias_falla") or {}
-        plan = A.planificar_productividad(contenido, existentes, categorias, self._quien(), renglones=renglones)
-        guardados, fallas = 0, []
-        for op in plan["operaciones"]:
-            if op["accion"] == "igual":
-                continue
-            try:
-                self.cliente.rpc("planillas_guardar_turno", {"p": op["payload"]})
-                guardados += 1
-            except ErrorDeConexion:
-                raise                                   # sin internet: se reintenta todo en la próxima vuelta
-            except Exception as e:
-                fallas.append({"donde": op["donde"], "accion": op["accion"], "error": str(e)[:200]})
-        resultado = A.resumen_resultado(plan, guardados, fallas)
-        self._registrar(A.PRODUCTIVIDAD, archivo, h, resultado)
-        return resultado
+        return A.subir_productividad(self.cliente.rpc, contenido, archivo, self._quien(), h, socket.gethostname(),
+                                     es_error_de_red=lambda e: isinstance(e, ErrorDeConexion))
 
 
 def autoprueba():
