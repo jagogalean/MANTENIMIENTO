@@ -158,8 +158,11 @@ function Subir-Archivo($Config, [string]$Planilla, [string]$Copia, [string]$Nomb
     $nombre = '{0}/{1}__{2}' -f $Planilla, (Get-Date -Format 'yyyyMMddTHHmmss'), (Sin-Acentos $NombreOriginal)
     $uri = '{0}/storage/v1/object/{1}/{2}' -f $Config.supabase_url, $Bucket, $nombre
     $cabeceras = @{ apikey = $Config.clave_publica; Authorization = ('Bearer ' + $script:Token); 'x-upsert' = 'false' }
+    # Se manda el contenido en memoria: con -InFile, PowerShell 5.1 abre el archivo para escribir
+    # y falla con "Acceso denegado" si la planilla es de solo lectura (compartida sin permiso de edicion).
+    $contenido = [IO.File]::ReadAllBytes($Copia)
     try {
-        Invoke-RestMethod -Method Post -Uri $uri -Headers $cabeceras -InFile $Copia -TimeoutSec 120 `
+        Invoke-RestMethod -Method Post -Uri $uri -Headers $cabeceras -Body $contenido -TimeoutSec 120 `
             -ContentType 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' | Out-Null
     } catch {
         $codigo = $null
@@ -175,23 +178,48 @@ function Subir-Archivo($Config, [string]$Planilla, [string]$Copia, [string]$Nomb
 # ------------------------------------------------------------------
 # Encontrar las planillas sincronizadas por OneDrive
 # ------------------------------------------------------------------
-function Buscar-Planilla([string]$Planilla) {
+function Buscar-Planilla([string]$Planilla, [switch]$Amplia) {
     $datos = $Planillas[$Planilla]
-    $raices = Get-ChildItem -Path $env:USERPROFILE -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -like '*OneDrive*' -or $_.Name -like '*Vitopel*' -or $_.Name -like '*SharePoint*' }
+    # Carpetas de OneDrive: las que conoce Windows y las que estan en la carpeta del usuario
+    $raices = @()
+    foreach ($r in @($env:OneDriveCommercial, $env:OneDrive)) { if ($r -and (Test-Path $r)) { $raices += $r } }
+    $raices += Get-ChildItem -Path $env:USERPROFILE -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like '*OneDrive*' -or $_.Name -like '*Vitopel*' -or $_.Name -like '*SharePoint*' } |
+        ForEach-Object { $_.FullName }
+    if ($Amplia) {
+        # busqueda amplia (solo al instalar o a pedido): toda la carpeta del usuario menos AppData
+        $raices += Get-ChildItem -Path $env:USERPROFILE -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -ne 'AppData' -and $_.Name -notlike '.*' } | ForEach-Object { $_.FullName }
+    }
     $encontrados = @()
-    foreach ($raiz in $raices) {
-        $encontrados += Get-ChildItem -Path $raiz.FullName -Filter $datos.Patron -File -Recurse -Depth 9 -ErrorAction SilentlyContinue |
+    foreach ($raiz in ($raices | Select-Object -Unique)) {
+        $encontrados += Get-ChildItem -Path $raiz -Filter $datos.Patron -File -Recurse -Depth 9 -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -notlike '~$*' -and (-not $datos.Carpeta -or $_.DirectoryName -like ('*' + $datos.Carpeta + '*')) }
     }
     if ($encontrados.Count -eq 0) { return $null }
     return ($encontrados | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
 }
 
-function Ruta-Planilla($Config, [string]$Planilla) {
+function Elegir-Archivo([string]$Titulo) {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        $dialogo = New-Object System.Windows.Forms.OpenFileDialog
+        $dialogo.Title = $Titulo
+        $dialogo.Filter = 'Planillas de Excel (*.xlsx;*.xlsm)|*.xlsx;*.xlsm'
+        $dialogo.InitialDirectory = $env:USERPROFILE
+        if ($dialogo.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { return $dialogo.FileName }
+    } catch { }
+    return $null
+}
+
+function Ruta-Planilla($Config, [string]$Planilla, [switch]$Interactivo) {
     $ruta = $Config.rutas[$Planilla]
     if ($ruta -and (Test-Path -LiteralPath $ruta)) { return $ruta }
-    $ruta = Buscar-Planilla $Planilla
+    $ruta = Buscar-Planilla $Planilla -Amplia:$Interactivo
+    if (-not $ruta -and $Interactivo) {
+        Write-Host ('  No encuentro {0} en las carpetas de OneDrive. Elegila vos en la ventana que se abre...' -f $Planillas[$Planilla].Nombre) -ForegroundColor Yellow
+        $ruta = Elegir-Archivo ('Elegi la planilla: ' + $Planillas[$Planilla].Nombre)
+    }
     if ($ruta) {
         $Config.rutas[$Planilla] = $ruta
         Guardar-Json $Config $RutaConfig
@@ -222,6 +250,13 @@ function Revisar-Planilla($Config, $Estado, [string]$Planilla, [bool]$Forzado) {
             try { Copy-Item -LiteralPath $ruta -Destination $copia -Force; $copiado = $true } catch { Start-Sleep -Seconds 3 }
         }
         if (-not $copiado) { throw ('ARCHIVO: no se pudo leer ' + $ruta + ' (esta abierto o sincronizandose).') }
+        [IO.File]::SetAttributes($copia, [IO.FileAttributes]::Normal)
+        $inicio = New-Object byte[] 2
+        $lector = [IO.File]::OpenRead($copia)
+        try { [void]$lector.Read($inicio, 0, 2) } finally { $lector.Close() }
+        if ([Text.Encoding]::ASCII.GetString($inicio) -ne 'PK') {
+            throw ('ARCHIVO: ' + $ruta + ' no es la planilla, es un acceso directo. Sincroniza la carpeta donde esta la planilla y usa la opcion 4.')
+        }
         $hash = (Get-FileHash -LiteralPath $copia -Algorithm SHA256).Hash.ToLower()
         if (-not $Forzado -and $Estado[$Planilla].hash -eq $hash) {
             $Estado[$Planilla].firma = $firma
@@ -262,7 +297,10 @@ function Revisar-Todo($Config, [bool]$Forzado) {
 # ------------------------------------------------------------------
 function Comando-Vigilar { return ('powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -Vigilar' -f $RutaScript) }
 
-function Esta-Instalado { return [bool](Get-ItemProperty -Path $ClaveRun -Name $NombreArranque -ErrorAction SilentlyContinue) }
+function Esta-Instalado {
+    # instalado = arranca con Windows Y el script esta en su carpeta (si se pego en la ventana, no lo esta)
+    return ([bool](Get-ItemProperty -Path $ClaveRun -Name $NombreArranque -ErrorAction SilentlyContinue)) -and (Test-Path -LiteralPath $RutaScript)
+}
 
 function Detener-Vigilancia {
     Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
@@ -278,9 +316,14 @@ function Iniciar-Vigilancia {
 function Instalar($Config) {
     if (-not (Test-Path $Carpeta)) { New-Item -ItemType Directory -Path $Carpeta -Force | Out-Null }
     if ($PSCommandPath -and ($PSCommandPath -ne $RutaScript)) { Copy-Item -LiteralPath $PSCommandPath -Destination $RutaScript -Force }
-    Unblock-File -LiteralPath $RutaScript -ErrorAction SilentlyContinue
+    $pegado = -not (Test-Path -LiteralPath $RutaScript)
+    if (-not $pegado) { Unblock-File -LiteralPath $RutaScript -ErrorAction SilentlyContinue }
 
-    while ($true) {
+    $yaGuardada = $false
+    if ($Config.contrasena_cifrada) {
+        try { Iniciar-Sesion $Config; $yaGuardada = $true; Write-Host 'Contrasena guardada: correcta.' -ForegroundColor Green } catch { }
+    }
+    while (-not $yaGuardada) {
         if (-not (Pedir-Contrasena $Config)) { Write-Host 'Cancelado.'; return }
         try { Iniciar-Sesion $Config; Write-Host 'Contrasena correcta.' -ForegroundColor Green; break }
         catch { Write-Host ("$($_.Exception.Message)" -replace '^[A-Z]+: ', '') -ForegroundColor Red }
@@ -290,11 +333,19 @@ function Instalar($Config) {
     Write-Host ''
     Write-Host 'Buscando las planillas en las carpetas de OneDrive...' -ForegroundColor Cyan
     foreach ($p in $Planillas.Keys) {
-        $ruta = Ruta-Planilla $Config $p
+        $ruta = Ruta-Planilla $Config $p -Interactivo
         if ($ruta) { Write-Host ('  OK  {0}: {1}' -f $Planillas[$p].Nombre, $ruta) -ForegroundColor Green }
         else { Write-Host ('  NO  {0}: no la encuentro. Sincroniza su carpeta con OneDrive (ver LEEME) y volve a ejecutar.' -f $Planillas[$p].Nombre) -ForegroundColor Yellow }
     }
 
+    if ($pegado) {
+        Write-Host ''
+        Write-Host 'ATENCION: el script se pego en la ventana en lugar de ejecutar el archivo, asi que no puede quedar' -ForegroundColor Yellow
+        Write-Host 'arrancando solo. La contrasena ya quedo guardada. Ejecuta el ARCHIVO con este comando:' -ForegroundColor Yellow
+        Write-Host '  powershell -ExecutionPolicy Bypass -File "RUTA\SubirPlanillas.ps1"' -ForegroundColor Cyan
+        Write-Host '(cambia RUTA por la carpeta donde lo descomprimiste, por ejemplo $HOME\Downloads\SubirPlanillas)'
+        return
+    }
     Set-ItemProperty -Path $ClaveRun -Name $NombreArranque -Value (Comando-Vigilar)
     Iniciar-Vigilancia
     Write-Host ''
@@ -332,7 +383,7 @@ function Mostrar-Menu($Config) {
         '2' { if (Pedir-Contrasena $Config) { Iniciar-Sesion $Config; Guardar-Json $Config $RutaConfig; Write-Host 'Contrasena actualizada.' -ForegroundColor Green; Iniciar-Vigilancia } }
         '3' { if (Test-Path $RutaLog) { Start-Process notepad.exe $RutaLog } }
         '4' { $Config.rutas.planificacion = ''; $Config.rutas.productividad = ''; Guardar-Json $Config $RutaConfig
-              foreach ($p in $Planillas.Keys) { $r = Ruta-Planilla $Config $p; Write-Host ('  {0}: {1}' -f $Planillas[$p].Nombre, $(if ($r) { $r } else { 'no encontrada' })) } }
+              foreach ($p in $Planillas.Keys) { $r = Ruta-Planilla $Config $p -Interactivo; Write-Host ('  {0}: {1}' -f $Planillas[$p].Nombre, $(if ($r) { $r } else { 'no encontrada' })) } }
         '5' { Desinstalar }
         default { }
     }

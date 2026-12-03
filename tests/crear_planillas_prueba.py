@@ -1,5 +1,7 @@
 """Crea una carpeta tipo OneDrive con las dos planillas (y un Productividad.xlsx señuelo) para probar SubirPlanillas.ps1.
 Uso: python tests/crear_planillas_prueba.py <perfil_de_usuario> [kg]"""
+import os
+import stat
 import sys
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -36,6 +38,8 @@ if __name__ == "__main__":
     od = perfil / "Vitopel Argentina"
     productividad(od / "Stargaze-Operaciones - Operaciones - VPY" / "Planificación" / "PRODUCCION Y PLANIFICACION" / "Productividad.xlsx", kg)
     if len(sys.argv) <= 2:
-        planificacion(od / "VitopelPY - General" / "Planilla de Planificación de la Producción.xlsx")
+        plan = od / "VitopelPY - General" / "Planilla de Planificación de la Producción.xlsx"
+        planificacion(plan)
+        os.chmod(plan, stat.S_IREAD)  # compartida sin permiso de edicion: OneDrive la deja de solo lectura
         productividad(perfil / "OneDrive - Vitopel" / "Viejos" / "Productividad.xlsx", 1)        # señuelo: otra carpeta
     print("Planillas de prueba creadas en", perfil)
