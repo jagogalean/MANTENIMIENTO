@@ -1,5 +1,9 @@
-# Arma CargaPlanillas.exe en Windows y lo deja para descargar.
+# Arma CargaPlanillas en Windows y lo deja para descargar.
 # Descarga: pestaña Actions → «CargaPlanillas (Windows)» → la última ejecución → «CargaPlanillas» (Artifacts).
+#
+# Se entrega como CARPETA (CargaPlanillas.exe + subcarpeta _internal), no como un .exe único que se
+# descomprime al abrirse: esa forma es la que más falsas alarmas de antivirus genera. Sin UPX, con
+# ícono y datos del programa (Propiedades → Detalles) y la huella SHA-256 para verificarlo.
 name: CargaPlanillas (Windows)
 
 on:
@@ -28,27 +32,32 @@ jobs:
           python-version: "3.12"
       - name: Instalar dependencias
         run: pip install -r cargador/requirements.txt
-      - name: Armar el .exe
+      - name: Crear el ícono
+        run: python cargador/crear_icono.py
+      - name: Armar el programa (carpeta)
         run: >
-          pyinstaller --noconfirm --onefile --windowed --name CargaPlanillas --paths .
+          pyinstaller --noconfirm --onedir --windowed --noupx --name CargaPlanillas --paths .
+          --icon cargador/icono.ico --version-file cargador/version.txt
           --hidden-import pystray._win32 --collect-submodules keyring
           --hidden-import database.planillas_auto --hidden-import database.productividad_planilla
           cargador/carga_planillas.py
-      - name: Autoprueba del .exe (sin internet)
+      - name: Autoprueba del programa (sin internet)
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath dist\CargaPlanillas.exe -ArgumentList "--autoprueba" -Wait -PassThru
-          $texto = Get-Content dist\autoprueba.txt
+          $p = Start-Process -FilePath dist\CargaPlanillas\CargaPlanillas.exe -ArgumentList "--autoprueba" -Wait -PassThru
+          $texto = Get-Content dist\CargaPlanillas\autoprueba.txt
           Write-Output "Autoprueba: $texto (código $($p.ExitCode))"
           if ($p.ExitCode -ne 0 -or $texto -ne "OK") { exit 1 }
-          Remove-Item dist\autoprueba.txt
-      - name: Preparar la entrega
+          Remove-Item dist\CargaPlanillas\autoprueba.txt
+      - name: Huella SHA-256 y LEEME
         shell: pwsh
-        run: Copy-Item cargador\LEEME.md dist\LEEME.md
+        run: |
+          Copy-Item cargador\LEEME.md dist\CargaPlanillas\LEEME.md
+          $h = (Get-FileHash dist\CargaPlanillas\CargaPlanillas.exe -Algorithm SHA256).Hash
+          "CargaPlanillas.exe  SHA-256: $h" | Out-File -Encoding utf8 dist\CargaPlanillas\SHA256.txt
+          Write-Output "SHA-256: $h"
       - uses: actions/upload-artifact@v4
         with:
           name: CargaPlanillas
-          path: |
-            dist/CargaPlanillas.exe
-            dist/LEEME.md
+          path: dist/CargaPlanillas/
           retention-days: 90
