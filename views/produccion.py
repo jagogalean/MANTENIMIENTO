@@ -27,6 +27,10 @@ def render_produccion(usuario=None):
     usuario = usuario or st.session_state.get("usuario_actual") or {}
     puede_cargar = usuario.get("rol") in ("admin", "planificacion")
     st.markdown(_CSS, unsafe_allow_html=True)
+    from database import cargas_db
+    texto_auto = cargas_db.texto_ultima("planificacion")
+    if texto_auto:
+        st.caption(texto_auto)
     if puede_cargar:
         modo = st.segmented_control("Modo", ["Ver producción", "Cargar planilla"], default="Ver producción",
                                     key="prod_modo", label_visibility="collapsed") or "Ver producción"

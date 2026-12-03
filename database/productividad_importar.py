@@ -13,6 +13,8 @@ Cómo se lee cada renglón:
   de la planilla no se usan, porque a veces quedan mal tipeadas (ej.: «fin» al día siguiente con 3 h de setup).
 · Ancho (mm) se guarda en cm (la base guarda cm). Si la planilla vieja trae «Ancho (cm)», se toma como cm.
 · Una falla sin horas (0:00) no se carga como parada; si tiene horas pero no tipo, entra como «Sin tipo».
+· Fecha del turno: el «Día». Si está mal escrito (año equivocado, un 31/09…) o no coincide en año con la
+  «Fecha inicio de Fallas», se usa la fecha de la falla y queda un aviso. Si ninguna sirve, el renglón no se carga.
 """
 import io
 from datetime import datetime, time, timedelta
@@ -92,12 +94,33 @@ def leer(contenido: bytes):
     return salida
 
 
+def fecha_del_turno(d, hoy=None):
+    """(fecha, aviso) del renglón: el «Día» si es creíble; si no, la «Fecha inicio de Fallas»."""
+    hoy = hoy or P.hoy_paraguay()
+
+    def creible(f):
+        return f is not None and hoy - timedelta(days=400) <= f <= hoy + timedelta(days=1)
+
+    dia, falla = P.a_fecha(d.get("Día")), P.a_fecha(d.get("Fecha inicio de Fallas"))
+    if creible(dia) and not (creible(falla) and falla.year != dia.year):
+        return dia, None
+    if creible(falla):
+        escrito = d.get("Día")
+        escrito = escrito.strftime("%d/%m/%Y") if hasattr(escrito, "strftime") else (escrito or "vacío")
+        return falla, (f"Renglón {d['_renglon']}: el Día ({escrito}) parece mal escrito; se usó la fecha de la falla "
+                       f"({falla:%d/%m/%Y}).")
+    return dia, None
+
+
 def armar_turnos(renglones):
     """Agrupa los renglones en turnos (con sus setups, paradas y rechazos). Devuelve (turnos, errores_por_renglon)."""
     turnos, errores = [], []
     actual, clave_actual = None, None
+    avisos_fecha = []
     for d in renglones:
-        dia = P.a_fecha(d.get("Día"))
+        dia, aviso = fecha_del_turno(d)
+        if aviso:
+            avisos_fecha.append(aviso)
         h_ini, h_fin = _hora(d.get("Hora Inicio de Turno")), _hora(d.get("Hora fin de Turno"))
         operador, op = _txt(d.get("Operador")), _txt(d.get("No. OP"))
         if not dia and not op and _num(d.get("Kilos Producidos")) is None:
@@ -114,7 +137,7 @@ def armar_turnos(renglones):
         if clave != clave_actual:
             ancho_mm = _num(d.get("Ancho (mm)"))
             ancho_cm = (ancho_mm / 10) if ancho_mm else _num(d.get("Ancho (cm)"))
-            actual = {"renglones": [], "setups": [], "paradas": [], "rechazos": [],
+            actual = {"renglones": [], "setups": [], "paradas": [], "rechazos": [], "avisos": [a for a in avisos_fecha if a.startswith(f"Renglón {d['_renglon']}:")],
                       "turno": {"fecha": dia, "hora_inicio": h_ini, "hora_fin": h_fin, "op": op, "operador": operador,
                                 "item": _txt(d.get("Item")) or "", "producto": _txt(d.get("Producto")) or "",
                                 "ancho_cm": ancho_cm, "espesor_um": _num(d.get("Espesor Mic (mm)")) or _num(d.get("Espesor Mic")),
@@ -184,6 +207,6 @@ def analizar(contenido, existentes, categorias_falla=None):
 
 def rango_fechas(contenido):
     """Primera y última fecha de la planilla (para traer solo esos turnos de la base)."""
-    fechas = [P.a_fecha(d.get("Día")) for d in leer(contenido)]
+    fechas = [fecha_del_turno(d)[0] for d in leer(contenido)]
     fechas = [f for f in fechas if f]
     return (min(fechas), max(fechas)) if fechas else (None, None)

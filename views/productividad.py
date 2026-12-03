@@ -9,8 +9,8 @@ from database import productividad_db as db
 from database import exportacion as X
 from database import productividad_logica as P
 from database import productividad_planilla as PL
-from database import productividad_importar as IMP
 from views import graficos as G
+from views import ui
 
 PRESETS = {
     "06:00 a 14:30": (time(6, 0), time(14, 30)), "14:30 a 22:30": (time(14, 30), time(22, 30)), "22:30 a 06:00": (time(22, 30), time(6, 0)),
@@ -150,9 +150,15 @@ def render_productividad(usuario):
         return
     cat = armar_catalogos(items, familias)
 
+    from database import cargas_db
+    texto_auto = cargas_db.texto_ultima("productividad")
+    auto_activa = cargas_db.automatica_activa("productividad", ui.ahora())
+    if texto_auto:
+        st.caption(texto_auto)
     secciones = []
     if P.puede_cargar(usuario):
-        secciones += ["📝 Cargar turno", "📥 Subir planilla"]
+        # con la carga automática funcionando, el Excel manda: no se cargan turnos a mano para no tener dos versiones
+        secciones += ([] if auto_activa else ["📝 Cargar turno"]) + ["📥 Subir planilla"]
     secciones += ["📋 Registros", "📊 Indicadores", "⬇️ Exportar (Power BI)"]
     if P.puede_administrar(usuario):
         secciones.append("⚙️ Catálogos")
@@ -828,9 +834,12 @@ def _seccion_exportar(usuario):
 # Subir la planilla de Excel (para lo que se cargó solo en el Excel)
 # ----------------------------------------------------------------
 def _seccion_importar(usuario, cat):
-    st.write("¿Alguien cargó los turnos solo en la **planilla de Excel** y no en la app? Subí la planilla acá: se cargan solos los turnos "
-             "que todavía no están en la app. Los que ya están (mismo operador y horario) **se saltean**, así que podés subir la planilla "
-             "entera todas las veces sin duplicar nada.")
+    """Subir el Excel a mano (respaldo de la carga automática). Misma lógica que CargaPlanillas.exe: el Excel manda."""
+    from database import cargas_db
+    from database import planillas_auto as A
+    st.write("Subí la planilla **Productividad.xlsx** y la app queda igual que el Excel: se cargan los turnos nuevos y "
+             "**se actualizan los que cambiaron** (por fecha, hora de inicio y operador). Los que están iguales no se tocan. "
+             "Normalmente esto lo hace solo el programa **CargaPlanillas** en la PC de logística; usá esta opción como respaldo.")
     n = st.session_state.get("prod_imp_n", 0)
     archivo = st.file_uploader("Planilla de productividad (.xlsx, con la hoja «Producción»)", type=["xlsx", "xlsm"], key=f"prod_imp_{n}")
     if archivo is None:
@@ -841,62 +850,76 @@ def _seccion_importar(usuario, cat):
     if not analisis or analisis["firma"] != firma:
         try:
             with st.spinner("Revisando la planilla…"):
-                desde, hasta = IMP.rango_fechas(contenido)
+                renglones, desde, hasta = A.rango_productividad(contenido)
                 existentes = db.listar_turnos(desde - timedelta(days=1), hasta + timedelta(days=1)) if desde else []
-                resultado = IMP.analizar(contenido, existentes, cat["categoria_falla"])
+                plan = A.planificar_productividad(contenido, existentes, cat["categoria_falla"], usuario.get("nombre"),
+                                                  renglones=renglones)
         except ValueError as e:
             st.error(str(e))
             return
         except Exception as e:
             st.error(f"No se pudo revisar la planilla: {e}")
             return
-        analisis = {"firma": firma, **resultado}
+        analisis = {"firma": firma, "hash": A.huella(contenido), **plan}
         st.session_state["prod_imp_analisis"] = analisis
 
-    nuevos, repetidos, errores = analisis["nuevos"], analisis["repetidos"], analisis["errores"]
+    ops, errores = analisis["operaciones"], analisis["errores"]
+    crear = [o for o in ops if o["accion"] == "crear"]
+    actualizar = [o for o in ops if o["accion"] == "actualizar"]
     if analisis["desde"]:
         st.caption(f"Planilla del {analisis['desde']:%d/%m/%Y} al {analisis['hasta']:%d/%m/%Y} · {analisis['renglones']} renglones.")
-    m = st.columns(3)
-    m[0].metric("Turnos para cargar", len(nuevos))
-    m[1].metric("Ya estaban en la app", len(repetidos), help="Mismo operador con horario superpuesto: no se vuelven a cargar.")
-    m[2].metric("Con errores", len(errores), help="No se cargan. Corregí la planilla (o cargalos a mano) y volvé a subirla.")
-    if nuevos:
-        with st.expander(f"Ver los {len(nuevos)} turnos que se van a cargar"):
-            st.dataframe(pd.DataFrame([{"Renglón": x["donde"].replace("Renglón ", ""), "Fecha": x["turno"]["fecha"].strftime("%d/%m/%Y"),
-                                        "Turno": f"{x['turno']['hora_inicio']:%H:%M} a {x['turno']['hora_fin']:%H:%M}", "OP": x["turno"]["op"],
-                                        "Operador": x["turno"]["operador"], "Kg": x["turno"]["kg_producidos"],
-                                        "Setups": len(x["evaluacion"]["setups"]), "Fallas": len(x["evaluacion"]["paradas"])} for x in nuevos]),
+    m = st.columns(5)
+    m[0].metric("Nuevos", len(crear))
+    m[1].metric("Cambiaron", len(actualizar), help="Ya estaban en la app; se actualizan con lo del Excel.")
+    m[2].metric("Sin cambios", len(ops) - len(crear) - len(actualizar))
+    m[3].metric("Con errores", len(errores), help="No se cargan. Corregí la planilla y volvé a subirla.")
+    m[4].metric("Solo en la app", len(analisis["solo_en_app"]), help="Están en la app pero no en el Excel. No se borran.")
+    a_guardar = crear + actualizar
+    if a_guardar:
+        with st.expander(f"Ver los {len(a_guardar)} turnos que se van a guardar"):
+            st.dataframe(pd.DataFrame([{"Qué pasa": "Nuevo" if x["accion"] == "crear" else "Cambió",
+                                        "Renglón": x["donde"].replace("Renglones ", "").replace("Renglón ", ""),
+                                        "Fecha": x["turno"]["fecha"].strftime("%d/%m/%Y"),
+                                        "Turno": f"{x['turno']['hora_inicio']:%H:%M} a {x['turno']['hora_fin']:%H:%M}",
+                                        "OP": x["turno"]["op"], "Operador": x["turno"]["operador"],
+                                        "Kg": x["turno"]["kg_producidos"]} for x in a_guardar]),
                          hide_index=True, width="stretch")
     if errores:
-        with st.expander(f"Ver los {len(errores)} renglones con errores (no se cargan)", expanded=not nuevos):
-            st.dataframe(pd.DataFrame([{"Renglón": str(e["renglon"]).replace("Renglón ", ""), "Qué pasa": e["motivo"]} for e in errores]),
-                         hide_index=True, width="stretch")
+        with st.expander(f"Ver los {len(errores)} renglones con errores (no se cargan)", expanded=not a_guardar):
+            st.dataframe(pd.DataFrame([{"Renglón": str(e["renglon"]).replace("Renglones ", "").replace("Renglón ", ""),
+                                        "Qué pasa": e["motivo"]} for e in errores]), hide_index=True, width="stretch")
+    if analisis["solo_en_app"]:
+        with st.expander(f"Ver los {len(analisis['solo_en_app'])} turnos que están solo en la app"):
+            st.dataframe(pd.DataFrame([{"Fecha": t.get("fecha"), "Inicio": str(t.get("hora_inicio"))[:5],
+                                        "Operador": t.get("operador"), "Máquina": t.get("maquina")}
+                                       for t in analisis["solo_en_app"]]), hide_index=True, width="stretch")
+            st.caption("No se borran solos: si no corresponden, borralos desde Registros.")
     for a in analisis["avisos"][:10]:
         st.caption("ℹ️ " + a)
     operadores = {o.casefold() for o in cat["operadores"]}
-    desconocidos = sorted({x["turno"]["operador"] for x in nuevos if x["turno"]["operador"].casefold() not in operadores})
+    desconocidos = sorted({x["turno"]["operador"] for x in a_guardar if x["turno"]["operador"].casefold() not in operadores})
     if desconocidos:
         st.warning("Estos operadores no están en Catálogos (se cargan igual, pero revisá que estén bien escritos): " + ", ".join(desconocidos))
-    if not nuevos:
-        st.info("No hay turnos nuevos para cargar: todo lo de la planilla ya está en la app" + (" o tiene errores." if errores else "."))
+    if not a_guardar:
+        st.info("La app ya está igual que el Excel" + (" (salvo los renglones con errores)." if errores else "."))
         return
-    if st.button(f"📥 Cargar {len(nuevos)} turno(s) en la app", type="primary", key="prod_imp_cargar"):
-        ok, fallas, barra = 0, [], st.progress(0.0, text="Cargando…")
-        for i, x in enumerate(nuevos, 1):
+    if st.button(f"📥 Guardar {len(a_guardar)} turno(s) en la app", type="primary", key="prod_imp_cargar"):
+        guardados, fallas, barra = 0, [], st.progress(0.0, text="Guardando…")
+        for i, x in enumerate(a_guardar, 1):
             try:
-                payload = db.construir_payload(x["turno"], x["evaluacion"], x["rechazos"], usuario)
-                nuevo_id = db.guardar_turno(payload)
-                try:
-                    db.guardar_horas_planificadas(nuevo_id, x["turno"].get("horas_planificadas"))
-                except Exception:
-                    pass                                       # falta la columna: el turno igual quedó guardado
-                ok += 1
+                db.supabase.rpc("planillas_guardar_turno", {"p": x["payload"]}).execute()
+                guardados += 1
             except Exception as e:
-                fallas.append(f"{x['donde']}: {e}")
-            barra.progress(i / len(nuevos), text=f"Cargando… {i} de {len(nuevos)}")
+                fallas.append({"donde": x["donde"], "accion": x["accion"], "error": str(e)[:200]})
+            barra.progress(i / len(a_guardar), text=f"Guardando… {i} de {len(a_guardar)}")
+        try:
+            cargas_db.registrar(A.PRODUCTIVIDAD, archivo.name, analisis["hash"], A.resumen_resultado(analisis, guardados, fallas))
+        except Exception:
+            pass                                                   # el registro es informativo
         _invalidar(todo=False)
         st.session_state["prod_imp_n"] = n + 1
         st.session_state.pop("prod_imp_analisis", None)
-        st.session_state["prod_flash"] = (("success", f"✅ Se cargaron {ok} turno(s) desde la planilla.") if not fallas else
-                                          ("warning", f"Se cargaron {ok} turno(s); {len(fallas)} no se pudieron guardar: " + " · ".join(fallas[:3])))
+        st.session_state["prod_flash"] = (("success", f"✅ Se guardaron {guardados} turno(s) desde la planilla.") if not fallas else
+                                          ("warning", f"Se guardaron {guardados} turno(s); {len(fallas)} no se pudieron guardar: "
+                                                      + "; ".join(f"{f['donde']}: {f['error']}" for f in fallas[:5])))
         st.rerun()

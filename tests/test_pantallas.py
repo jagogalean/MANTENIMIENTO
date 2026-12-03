@@ -333,3 +333,52 @@ def test_app_completa_arranca_para_gerencia():
     at.run()
     assert not at.exception, at.exception
     assert not any(b.label == "Nueva OT" for b in at.sidebar.button)       # el alta rápida es del coordinador
+
+
+LOGISTICA = {"id": "u3", "nombre": "Luis Caballero", "rol": "logistica"}
+
+
+def _productividad(usuario, con_carga_auto):
+    _base()
+    from datetime import datetime, timezone, timedelta as td
+    from database import cargas_db
+    cargas_db.ultima.clear()
+    if con_carga_auto:
+        DB.nueva_fila("cargas_automaticas", {"planilla": "productividad", "automatica": True, "cargado_por": "Luis Caballero",
+                                             "equipo": "PC-LUIS", "resultado": {"creados": 3, "actualizados": 1},
+                                             "creado_en": (datetime.now(timezone.utc) - td(hours=2)).isoformat()})
+
+    def app(u):
+        from views.productividad import render_productividad
+        render_productividad(u)
+    return _sesion(AppTest.from_function(app, args=(usuario,), default_timeout=30), usuario).run()
+
+
+def test_productividad_muestra_la_ultima_carga_y_apaga_la_carga_manual():
+    at = _productividad(LOGISTICA, con_carga_auto=True)
+    assert not at.exception, at.exception
+    assert any("Última carga automática" in c.value and "3 nuevos · 1 actualizados" in c.value for c in at.caption)
+    opciones = at.radio(key="prod_seccion").options
+    assert "📝 Cargar turno" not in opciones and "📥 Subir planilla" in opciones
+
+
+def test_productividad_sin_carga_automatica_mantiene_la_carga_manual():
+    at = _productividad(LOGISTICA, con_carga_auto=False)
+    assert not at.exception, at.exception
+    assert "📝 Cargar turno" in at.radio(key="prod_seccion").options
+    assert not any("Última carga automática" in c.value for c in at.caption)
+
+
+def test_produccion_muestra_la_ultima_carga_automatica():
+    _base()
+    from database import cargas_db
+    cargas_db.ultima.clear()
+    DB.nueva_fila("cargas_automaticas", {"planilla": "planificacion", "automatica": True, "cargado_por": "Luis Caballero",
+                                         "resultado": {"pedidos": 12, "desarrollos": 3}})
+
+    def app():
+        from views.produccion import render_produccion
+        render_produccion({"nombre": "Ventas", "rol": "ventas"})
+    at = _sesion(AppTest.from_function(app, default_timeout=30)).run()
+    assert not at.exception, at.exception
+    assert any("12 pedidos · 3 desarrollos" in c.value for c in at.caption)
