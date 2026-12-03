@@ -4,4 +4,5 @@ openpyxl>=3.1
 pystray>=0.19
 pillow>=10.0
 keyring>=24.0
+tzdata          # zonas horarias en Windows (hora de Paraguay)
 pyinstaller>=6.0
