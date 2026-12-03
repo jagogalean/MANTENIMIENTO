@@ -158,8 +158,11 @@ function Subir-Archivo($Config, [string]$Planilla, [string]$Copia, [string]$Nomb
     $nombre = '{0}/{1}__{2}' -f $Planilla, (Get-Date -Format 'yyyyMMddTHHmmss'), (Sin-Acentos $NombreOriginal)
     $uri = '{0}/storage/v1/object/{1}/{2}' -f $Config.supabase_url, $Bucket, $nombre
     $cabeceras = @{ apikey = $Config.clave_publica; Authorization = ('Bearer ' + $script:Token); 'x-upsert' = 'false' }
+    # Se manda el contenido en memoria: con -InFile, PowerShell 5.1 abre el archivo para escribir
+    # y falla con "Acceso denegado" si la planilla es de solo lectura (compartida sin permiso de edicion).
+    $contenido = [IO.File]::ReadAllBytes($Copia)
     try {
-        Invoke-RestMethod -Method Post -Uri $uri -Headers $cabeceras -InFile $Copia -TimeoutSec 120 `
+        Invoke-RestMethod -Method Post -Uri $uri -Headers $cabeceras -Body $contenido -TimeoutSec 120 `
             -ContentType 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' | Out-Null
     } catch {
         $codigo = $null
@@ -247,6 +250,13 @@ function Revisar-Planilla($Config, $Estado, [string]$Planilla, [bool]$Forzado) {
             try { Copy-Item -LiteralPath $ruta -Destination $copia -Force; $copiado = $true } catch { Start-Sleep -Seconds 3 }
         }
         if (-not $copiado) { throw ('ARCHIVO: no se pudo leer ' + $ruta + ' (esta abierto o sincronizandose).') }
+        [IO.File]::SetAttributes($copia, [IO.FileAttributes]::Normal)
+        $inicio = New-Object byte[] 2
+        $lector = [IO.File]::OpenRead($copia)
+        try { [void]$lector.Read($inicio, 0, 2) } finally { $lector.Close() }
+        if ([Text.Encoding]::ASCII.GetString($inicio) -ne 'PK') {
+            throw ('ARCHIVO: ' + $ruta + ' no es la planilla, es un acceso directo. Sincroniza la carpeta donde esta la planilla y usa la opcion 4.')
+        }
         $hash = (Get-FileHash -LiteralPath $copia -Algorithm SHA256).Hash.ToLower()
         if (-not $Forzado -and $Estado[$Planilla].hash -eq $hash) {
             $Estado[$Planilla].firma = $firma
