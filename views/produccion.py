@@ -46,7 +46,7 @@ def render_produccion(usuario=None):
 def _cargar(usuario):
     ui.encabezado("Cargar planilla de producción", "Arrastrá la planilla de planificación: se revisa y, si está bien, se publica para Ventas.")
     n = st.session_state.get("prod_up_n", 0)
-    archivo = st.file_uploader("Planilla de Planificación de la Producción (.xlsx)", type=["xlsx", "xlsm"], key=f"prod_up_{n}")
+    archivo = st.file_uploader("Planilla de Planificación de la Producción o PROGRAMACIÓN EXTRUSIÓN (.xlsx)", type=["xlsx", "xlsm"], key=f"prod_up_{n}")
     if archivo is not None:
         try:
             datos = L.leer_planilla(archivo.getvalue())

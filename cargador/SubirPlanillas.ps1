@@ -42,7 +42,7 @@ $NombreArranque = 'SubirPlanillas'
 $ClaveRun = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 
 $Planillas = [ordered]@{
-    planificacion = @{ Nombre = 'Planificacion de la Produccion'; Patron = 'Planilla de Planificaci*n de la Producci*n.xlsx'; Carpeta = $null }
+    planificacion = @{ Nombre = 'Planificacion de la Produccion'; Patron = @('Planilla de Planificaci*n de la Producci*n.xlsx', 'PROGRAMACION EXTRUSI*N VITOPEL PY*.xlsx'); Carpeta = $null }
     productividad = @{ Nombre = 'Productividad'; Patron = 'Productividad.xlsx'; Carpeta = 'PRODUCCION Y PLANIFICACION' }
 }
 
@@ -193,8 +193,10 @@ function Buscar-Planilla([string]$Planilla, [switch]$Amplia) {
     }
     $encontrados = @()
     foreach ($raiz in ($raices | Select-Object -Unique)) {
-        $encontrados += Get-ChildItem -Path $raiz -Filter $datos.Patron -File -Recurse -Depth 9 -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -notlike '~$*' -and (-not $datos.Carpeta -or $_.DirectoryName -like ('*' + $datos.Carpeta + '*')) }
+        foreach ($patron in @($datos.Patron)) {
+            $encontrados += Get-ChildItem -Path $raiz -Filter $patron -File -Recurse -Depth 9 -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -notlike '~$*' -and $_.Length -gt 2KB -and (-not $datos.Carpeta -or $_.DirectoryName -like ('*' + $datos.Carpeta + '*')) }
+        }
     }
     if ($encontrados.Count -eq 0) { return $null }
     return ($encontrados | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
