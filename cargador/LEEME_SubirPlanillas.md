@@ -54,7 +54,8 @@ En la app, en **Productividad** y en **Producción**, arriba dice *"Última carg
 | Problema | Qué hacer |
 |---|---|
 | No aparece "Ejecutar con PowerShell" o la ventana se cierra enseguida | Abrí **PowerShell** desde el menú Inicio y escribí:<br>`powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\SubirPlanillas\SubirPlanillas.ps1"`<br>Cambiá la ruta si lo descomprimiste en otra carpeta. |
-| Dice **"NO"** al lado de una planilla | Revisá el paso 1 y después elegí la opción **4**. |
+| Dice **"NO"** al lado de una planilla | Si la planilla no está sincronizada con OneDrive en esta PC, hacé el paso 1. Si está en otra carpeta, se abre una ventana para que la elijas vos. Después podés usar la opción **4** para volver a buscarla. |
+| Dice **"el script se pegó en la ventana"** | Copiar y pegar el texto en PowerShell no alcanza: hay que **ejecutar el archivo** (clic derecho → Ejecutar con PowerShell, o el comando de la fila de arriba). |
 | La app no muestra la carga | Opción **3** (Ver registro). Si dice "contrasena no son correctos", elegí la opción **2**. |
 | Un turno no aparece en la app | En la app, **Productividad → Subir planilla** te muestra los renglones con error y el motivo. Corregilos en el Excel y guardá. |
 
