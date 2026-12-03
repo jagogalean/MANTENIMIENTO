@@ -1,4 +1,5 @@
-# Prueba SubirPlanillas.ps1 en Windows (PowerShell 5.1 de fábrica y PowerShell 7) contra un Supabase simulado.
+# Prueba SubirPlanillas.ps1 en Windows (PowerShell 5.1 de fábrica y PowerShell 7) contra un Supabase simulado
+# y, si pasa, lo deja para descargar: Actions → «SubirPlanillas (prueba en Windows)» → Artifacts → SubirPlanillas.
 name: SubirPlanillas (prueba en Windows)
 
 on:
@@ -6,6 +7,7 @@ on:
   push:
     paths:
       - "cargador/SubirPlanillas.ps1"
+      - "cargador/LEEME_SubirPlanillas.md"
       - "tests/servidor_supabase_falso.py"
       - "tests/crear_planillas_prueba.py"
       - ".github/workflows/subir_planillas_windows.yml"
@@ -69,8 +71,22 @@ jobs:
           Config 'otra'
           Remove-Item (Join-Path $estado 'estado.json')
           $codigo = Correr
-          if ($codigo -eq 0 -or (Recibidos).Count -ne 3) { throw 'Con la contrasena mala no tenia que subir nada' }
+          if ($codigo[-1] -eq 0 -or (Recibidos).Count -ne 3) { throw 'Con la contrasena mala no tenia que subir nada' }
           if (-not (Select-String -Path (Join-Path $estado 'subir_planillas.log') -Pattern 'Vigilancia|subida' -Quiet)) { throw 'El registro esta vacio' }
 
           Stop-Process -Id $servidor.Id -Force
           Write-Output 'PRUEBA OK'
+          exit 0
+      - name: Preparar la descarga (solo si la prueba pasó)
+        if: matrix.shell == 'powershell'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path entrega | Out-Null
+          Copy-Item cargador/SubirPlanillas.ps1 entrega/
+          Copy-Item cargador/LEEME_SubirPlanillas.md entrega/LEEME.md
+      - uses: actions/upload-artifact@v4
+        if: matrix.shell == 'powershell'
+        with:
+          name: SubirPlanillas
+          path: entrega/
+          retention-days: 90

@@ -346,7 +346,12 @@ $config = Leer-Config
 if ($Desinstalar) { Desinstalar; return }
 
 if ($UnaVez) {
-    $r = Revisar-Todo $config ([bool]$Forzar)
+    try {
+        $r = Revisar-Todo $config ([bool]$Forzar)
+    } catch {
+        Write-Host ("$($_.Exception.Message)" -replace '^[A-Z]+: ', '')
+        exit 1
+    }
     $r.GetEnumerator() | ForEach-Object { Write-Host ('{0}: {1}' -f $_.Key, $_.Value) }
     return
 }
