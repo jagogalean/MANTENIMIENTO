@@ -81,6 +81,9 @@ def render_solicitudes_falla(mostrar_titulo=True):
                 st.markdown(ui.texto_md(texto) or "_(sin descripción)_")
                 st.caption(f"{str(s.get('fecha_reporte') or '')[:16].replace('T', ' ')} · "
                            f"Avisó: {ui.texto_md(s.get('operario') or 'sin nombre')}")
+                # Antecedentes solo para el técnico/coordinador (el formulario público del QR no los muestra)
+                from views.cierre_falla import tarjetas_antecedentes
+                tarjetas_antecedentes(texto, s.get("equipo_id"), f"qr_ant_{sid}", limite=3, plegado=True)
             with c_acc:
                 if st.button("Convertir en OT", key=f"convertir_{sid}", type="primary", use_container_width=True):
                     try:

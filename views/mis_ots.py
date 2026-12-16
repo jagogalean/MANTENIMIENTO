@@ -19,6 +19,7 @@ from database.conection import (
 )
 from database import ots_servicio as S
 from database import ot_etapas as E
+from database import fallas_similares as F
 from views import ui
 
 ORDEN_ESTADO = {"En Ejecucion": 0, "Pendiente": 1, "Bloqueada": 2}
@@ -72,7 +73,10 @@ def _tarjeta_mia(ot, mapa_maq, repuestos, ahora):
         elif estado == "En Ejecucion":
             if st.button("Completar", key=f"mis_completar_{oid}", type="primary", use_container_width=True,
                          disabled=S.falta_permiso(ot)):
-                _aplicar(ot, "Completada")
+                if F.es_correctiva(ot):
+                    _dialogo_completar(ot)
+                else:
+                    _aplicar(ot, "Completada")
         elif estado == "Bloqueada":
             if st.button("Reanudar", key=f"mis_reanudar_{oid}", type="primary", use_container_width=True,
                          disabled=S.falta_permiso(ot)):
@@ -109,13 +113,40 @@ def _tarjeta_mia(ot, mapa_maq, repuestos, ahora):
                                        placeholder="Ej.: falta el rodamiento 6204")
                 if st.button("Marcar bloqueada", key=f"mis_bloq_{oid}", type="primary"):
                     _aplicar(ot, "Bloqueada", motivo=motivo)
-        if estado in ("En Ejecucion", "Bloqueada"):
+        if estado in ("En Ejecucion", "Bloqueada") and F.es_correctiva(ot):
+            if b3.button("Cerrar con fecha", key=f"mis_cf_{oid}", use_container_width=True, disabled=S.falta_permiso(ot)):
+                _dialogo_completar(ot, con_fecha=True)
+        elif estado in ("En Ejecucion", "Bloqueada"):
             with b3.popover("Cerrar con fecha", use_container_width=True):
                 st.caption("Si terminaste antes y lo cargás ahora.")
                 f = st.date_input("Fecha de cierre", value=ahora.date(), format="DD/MM/YYYY", key=f"mis_ff_{oid}")
                 h = st.time_input("Hora", value=ahora.time().replace(second=0, microsecond=0), key=f"mis_hf_{oid}")
                 if st.button("Completar", key=f"mis_cerrar_fecha_{oid}", type="primary", disabled=S.falta_permiso(ot)):
                     _aplicar(ot, "Completada", extra={"fecha_fin": datetime.combine(f, h).isoformat()})
+
+
+@st.dialog("Completar la OT", width="large")
+def _dialogo_completar(ot, con_fecha=False):
+    """Una correctiva no se cierra sin síntoma, causa, solución y modo de falla: es lo que avisa la próxima vez."""
+    from views.cierre_falla import campos_cierre, faltan
+    st.caption(f"{ot.get('codigo')} · {S.descripcion_sin_marca(ot)[:80]}")
+    datos = campos_cierre(ot, f"mis_cierre_{ot.get('id')}")
+    extra = {}
+    if con_fecha:
+        ahora = ui.ahora()
+        c1, c2 = st.columns(2)
+        f = c1.date_input("Fecha de cierre", value=ahora.date(), format="DD/MM/YYYY", key=f"mis_cierre_f_{ot.get('id')}")
+        h = c2.time_input("Hora", value=ahora.time().replace(second=0, microsecond=0), key=f"mis_cierre_h_{ot.get('id')}")
+        extra["fecha_fin"] = datetime.combine(f, h).isoformat()
+    if st.button("Completar", type="primary", use_container_width=True, key=f"mis_cierre_ok_{ot.get('id')}"):
+        pendientes = faltan(ot, datos)
+        if pendientes:
+            st.error(F.mensaje_faltan(pendientes))
+            return
+        cambios = {k: (v.strip() if isinstance(v, str) else v) for k, v in datos.items() if v not in (None, "")}
+        if cambios.get("maquina_id") == ot.get("maquina_id"):
+            cambios.pop("maquina_id")
+        _aplicar(ot, "Completada", extra={**cambios, **extra})
 
 
 @st.dialog("Avisar una falla")
@@ -125,6 +156,9 @@ def _dialogo_aviso(usuario):
     from views.selector_activo import selector_activo
     maquina_id = selector_activo("Máquina o componente *", maquinas=maquinas)
     descripcion = st.text_area("¿Qué pasa? *", placeholder="Ej.: pierde aceite el reductor")
+    if maquina_id is not None:
+        from views.cierre_falla import tarjetas_antecedentes
+        tarjetas_antecedentes(descripcion, maquina_id, "aviso_ant")
     parada = st.toggle("La máquina está parada")
     me_la_asigno = st.toggle("Me la asigno y la trabajo yo", value=True)
     with st.expander("Más datos (opcional)"):

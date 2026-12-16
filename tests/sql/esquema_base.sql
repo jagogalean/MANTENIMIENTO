@@ -71,3 +71,10 @@ alter table planes_preventivos add column if not exists ultima_ejecucion date, a
   add column if not exists tipo text default 'Mantenimiento', add column if not exists costo_estimado numeric default 0,
   add column if not exists horas_hombre numeric default 0, add column if not exists horas_parada numeric default 0,
   add column if not exists tercero_id bigint references terceros(id) on delete set null;
+-- Fase 3 (fallas similares): lo que la migración 12 toca de OTs, fallas y configuración
+alter table ots add column if not exists created_at timestamptz default now(), add column if not exists fecha_fin timestamptz,
+  add column if not exists trabajo_realizado text, add column if not exists causa text;
+alter table fallas add column if not exists fecha_deteccion date default current_date, add column if not exists sintomas text,
+  add column if not exists causa_raiz text, add column if not exists accion text, add column if not exists estado text default 'Abierta';
+create table configuracion_empresa (id bigint primary key, nombre_empresa text, logo_base64 text);
+insert into configuracion_empresa (id, nombre_empresa) values (1, 'Empresa de prueba');

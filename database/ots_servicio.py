@@ -193,9 +193,21 @@ def validar_cambio_estado(ot, nuevo_estado, motivo_bloqueo=None, forzar=False):
     return None
 
 
+def _falta_cierre(ot, nuevo_estado, cambios=None):
+    """Una correctiva no se cierra sin equipo, síntoma, causa, solución y modo de falla (Fase 3)."""
+    if nuevo_estado != "Completada" or ot.get("estado") == "Completada":
+        return None
+    from database import fallas_similares as F
+    faltan = F.faltan_datos_cierre(ot, cambios)
+    return F.mensaje_faltan(faltan) if faltan else None
+
+
 def cambiar_estado(ot, nuevo_estado, motivo_bloqueo=None, extra=None, forzar=False, usuario=None):
     """Aplica el cambio de estado con todas las reglas. Devuelve (ok, mensaje)."""
     error = validar_cambio_estado(ot, nuevo_estado, motivo_bloqueo, forzar)
+    if error:
+        return False, error
+    error = _falta_cierre(ot, nuevo_estado, extra)
     if error:
         return False, error
     ahora = _ahora()
@@ -356,7 +368,7 @@ def mover_etapa(ot, etapa, usuario, esperando_a=None, fecha_prometida=None, nota
     """Pasa la OT a otra etapa con todas las reglas. Devuelve (ok, mensaje)."""
     estado = E.ESTADO_DE[etapa]
     if estado != ot.get("estado"):
-        error = validar_cambio_estado(ot, estado, motivo_bloqueo="-")
+        error = validar_cambio_estado(ot, estado, motivo_bloqueo="-") or _falta_cierre(ot, estado, extra)
         if error:
             return False, error
     ahora = _ahora()
@@ -399,9 +411,19 @@ def actualizar_espera(ot, usuario, esperando_a, fecha_prometida):
     refrescar_ots()
 
 
-def cerrar_trabajo(ot, usuario, trabajo_realizado, causa=None, horas=None, falta_factura=False):
-    """Termina el trabajo: guarda qué se hizo y, si no falta la factura, cierra la OT."""
-    extra = {"trabajo_realizado": (trabajo_realizado or "").strip() or None, "causa": causa or None}
+def cerrar_trabajo(ot, usuario, trabajo_realizado, causa=None, horas=None, falta_factura=False,
+                   sintoma=None, modo_falla_id=None, especialidad=None, maquina_id=None):
+    """Termina el trabajo: guarda qué se vio, por qué pasó y qué se hizo y, si no falta la factura, cierra la OT.
+    En una correctiva, síntoma, causa, solución y modo de falla son obligatorios."""
+    extra = {"trabajo_realizado": (trabajo_realizado or "").strip() or None, "causa": (causa or "").strip() or None}
+    if sintoma is not None:
+        extra["sintoma"] = sintoma.strip() or None
+    if modo_falla_id is not None:
+        extra["modo_falla_id"] = modo_falla_id
+    if especialidad is not None:
+        extra["especialidad"] = especialidad or None
+    if maquina_id is not None and maquina_id != ot.get("maquina_id"):
+        extra["maquina_id"] = maquina_id
     if horas:
         extra["horas_trabajadas"] = float(horas)
     nota = "Trabajo realizado: " + extra["trabajo_realizado"] if extra["trabajo_realizado"] else None

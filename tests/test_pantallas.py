@@ -109,7 +109,12 @@ def test_camino_lo_reparo_yo_hasta_cerrar():
 
     # Cierre con datos (la ventana de cierre)
     from database import ots_servicio as S
-    ok, _ = S.cerrar_trabajo(_ot(ot["codigo"]), ADMIN, "Se cambió el rodamiento 6204", "Desgaste normal", 2.5)
+    modo = fake_supabase.sembrar_modos(DB)[0]["id"]
+    ok, msg = S.cerrar_trabajo(_ot(ot["codigo"]), ADMIN, "Se cambió el rodamiento 6204", "Desgaste normal", 2.5)
+    assert not ok and "síntoma" in msg and "modo de falla" in msg            # correctiva sin datos: no cierra
+    assert _ot(ot["codigo"])["estado"] != "Completada"
+    ok, _ = S.cerrar_trabajo(_ot(ot["codigo"]), ADMIN, "Se cambió el rodamiento 6204", "Rodamiento gastado por horas de uso",
+                             2.5, sintoma="Ruido metálico en el rodamiento", modo_falla_id=modo, especialidad="Mecánica")
     fila = _ot(ot["codigo"])
     assert ok and fila["etapa"] == "cerrada" and fila["estado"] == "Completada" and fila["fecha_fin"]
     assert fila["maquina_parada"] is False and fila["horas_paro"] >= 0       # la parada se cerró sola
@@ -155,7 +160,9 @@ def test_camino_tercero_cotizacion_aprobacion_gerencia_y_factura():
 
     # El tercero trabaja, termina y falta la factura
     S.mover_etapa(_ot(ot["codigo"]), "en_reparacion", ADMIN)
-    S.cerrar_trabajo(_ot(ot["codigo"]), ADMIN, "Rebobinado del motor", falta_factura=True)
+    modo = fake_supabase.sembrar_modos(DB)[0]["id"]
+    S.cerrar_trabajo(_ot(ot["codigo"]), ADMIN, "Rebobinado del motor", "Bobinado quemado por sobrecarga", falta_factura=True,
+                     sintoma="El motor no arranca y huele a quemado", modo_falla_id=modo)
     assert _ot(ot["codigo"])["etapa"] == "por_facturar" and _ot(ot["codigo"])["estado"] == "Completada"
     S.cargar_factura(_ot(ot["codigo"]), ADMIN, aprobada["monto"], "001-001-0001234")
     fila = _ot(ot["codigo"])
