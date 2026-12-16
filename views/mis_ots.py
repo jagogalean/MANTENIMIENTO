@@ -15,7 +15,7 @@ from datetime import datetime
 import streamlit as st
 
 from database.conection import (
-    get_ots_cached, get_repuestos_cached, consumir_repuesto_seguro, tomar_ot_backlog_seguro, get_ot_repuestos,
+    get_ots_cached, get_repuestos_cached, tomar_ot_backlog_seguro, get_ot_repuestos,
 )
 from database import ots_servicio as S
 from views import ui
@@ -83,17 +83,18 @@ def _tarjeta_mia(ot, mapa_maq, repuestos, ahora):
             if not repuestos:
                 st.caption("No hay repuestos cargados.")
             else:
+                from views.ot_expediente import opciones_repuestos
+                from database import stock_db as SD
                 mapa_rep = {r["id"]: r for r in repuestos}
-                rep_id = st.selectbox("Repuesto", list(mapa_rep.keys()), index=None, placeholder="Buscar",
-                                      format_func=lambda i: f"{mapa_rep[i].get('codigo_interno') or ''} {mapa_rep[i]['nombre']} "
-                                                            f"(stock {mapa_rep[i].get('stock_actual') or 0})".strip(),
-                                      key=f"mis_rep_{oid}")
+                ids, etiquetas, _ = opciones_repuestos(ot, repuestos)
+                rep_id = st.selectbox("Repuesto", ids, index=None, placeholder="Buscar (★ = de este equipo)",
+                                      format_func=lambda i: etiquetas[i], key=f"mis_rep_{oid}")
                 cant = st.number_input("Cantidad", min_value=1, step=1, key=f"mis_cant_{oid}")
                 if st.button("Registrar", key=f"mis_rep_btn_{oid}", type="primary", disabled=rep_id is None):
                     try:
-                        consumir_repuesto_seguro(oid, rep_id, cant)
-                    except ValueError:
-                        st.error("No hay stock suficiente en este momento.")
+                        SD.movimiento(rep_id, "Salida", cant, S._nombre_usuario(st.session_state.get("usuario_actual")), ot_id=oid)
+                    except SD.ErrorStock as e:
+                        st.error(str(e))
                     except Exception as e:
                         ui.error_amigable("No se pudo registrar el repuesto.", e)
                     else:

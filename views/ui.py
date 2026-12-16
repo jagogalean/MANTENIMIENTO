@@ -103,15 +103,11 @@ def formato_gs(valor):
 
 
 def bajo_minimo(repuesto):
-    """Un repuesto está bajo mínimo solo si tiene un stock mínimo definido (> 0)
-    y su stock actual llegó a ese mínimo. Los que tienen mínimo 0 (por ejemplo,
-    artículos de ferretería que se compran cuando hace falta) no generan alertas."""
-    try:
-        minimo = float(repuesto.get("stock_minimo") or 0)
-        stock = float(repuesto.get("stock_actual") or 0)
-    except (TypeError, ValueError):
-        return False
-    return minimo > 0 and stock <= minimo
+    """Un repuesto está bajo mínimo solo si tiene un stock mínimo definido (> 0) y su stock DISPONIBLE
+    (físico − reservado) llegó a ese mínimo; o si está marcado como crítico y no queda nada disponible.
+    Los que tienen mínimo 0 (por ejemplo, ferretería que se compra cuando hace falta) no generan alertas."""
+    from database.stock import bajo_minimo as _bajo
+    return _bajo(repuesto)
 
 
 def con_contador(texto, cantidad):

@@ -33,9 +33,10 @@ Para guardarlas acá (una sola vez):
 | `07_planillas_entrantes.sql` | Plan B sin programa: carpeta privada `planillas-entrantes` (solo suben logística/planificación), `planillas_pendientes()` para la app y `planillas_registrar_carga` con quién subió el archivo | Sí, 03/12/2026 |
 | `08_arbol_activos.sql` | Árbol de activos sobre `maquinas` (sin tabla nueva): `parent_id`, `codigo_jerarquico` (001 / 001A / 001A01 / 001A01a…), `nivel`, `tipo_nodo`, `orden`, `activo`; RPC `rpc_crear_nodo`, `rpc_mover_nodo` (con `historial_codigos_activos`) y `rpc_baja_nodo` (baja lógica, no se borra); vista `v_arbol_activos`, `fn_descendientes`; tareas preventivas por nodo en `plan_actividades`; `codigos_respuesta` y `ot_pasos` | Sí, 16/12/2026 |
 | `08b_arbol_inicial_planta.sql` | Árbol inicial confirmado por Javier: R9 (001) con Planta baja, Piso 1, Piso 2, Piso 3 y Bobinadora, cada parte R9-* debajo de su piso; periféricos agrupados en 002 Aire comprimido, 003 Energía eléctrica, 004 Climatización, 005 Montacargas, 006 Cortadoras de conos | Sí, 16/12/2026 |
+| `09_stock.sql` | Fase 1B: movimientos de stock (Entrada, Salida, Devolución, Ajuste, Reserva, Liberación) por funciones atómicas; el stock ya no se edita a mano; físico / reservado / disponible; salida siempre a una OT o a un destino; `activo_repuestos` (repuestos por nodo); `lead_time_dias`, `critico`, `deposito`; búsqueda de parecidos con pg_trgm; el stock actual entra como «Inventario físico inicial» | Sí, 16/12/2026 |
 
-Pruebas del SQL en un Postgres local: `tests/sql/esquema_base.sql`, después `08`, `08b_arbol_inicial_planta.sql` y `tests/sql/test_08_arbol.sql`
-(tiene que terminar con «PRUEBAS DEL ÁRBOL OK» y «PERMISOS OK»).
+Pruebas del SQL en un Postgres local: `tests/sql/esquema_base.sql`, después `08`, `08b_arbol_inicial_planta.sql`, `09_stock.sql`, `tests/sql/test_08_arbol.sql` y `tests/sql/test_09_stock.sql`
+(tienen que terminar con «PRUEBAS DEL ÁRBOL OK», «PERMISOS OK», «PRUEBAS DE STOCK OK» y «PERMISOS DE STOCK OK»).
 
 ## Regla a partir de ahora
 

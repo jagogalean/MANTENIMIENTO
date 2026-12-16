@@ -352,13 +352,22 @@ desde_qr_checklist = False
 if "maquina_id" in st.query_params:
     st.session_state["qr_maquina_id"] = st.query_params["maquina_id"]
     desde_qr_checklist = st.query_params.get("vista") == "checklist"
+# QR de la etiqueta de un repuesto (?repuesto=X): abre su ficha (con sesión iniciada)
+desde_qr_repuesto = False
+if "repuesto" in st.query_params:
+    try:
+        st.session_state["qr_repuesto_id"] = int(st.query_params["repuesto"])
+        st.session_state["rep_sel_id"] = st.session_state["qr_repuesto_id"]
+        desde_qr_repuesto = True
+    except (TypeError, ValueError):
+        pass
 
 
 def P(funcion, titulo, icono, ruta, default=False):
     return st.Page(funcion, title=titulo, icon=icono, url_path=ruta, default=default)
 
 
-p_inicio = P(pagina_inicio, "Inicio", ":material/home:", "inicio", default=not desde_qr_checklist)
+p_inicio = P(pagina_inicio, "Inicio", ":material/home:", "inicio", default=not (desde_qr_checklist or desde_qr_repuesto and rol == "admin"))
 p_ots = P(pagina_ots, ui.con_contador("Órdenes de trabajo", ots_urgentes + backlog_sin_asignar + avisos_qr_pendientes),
           ":material/build:", "ordenes")
 p_preventivo = P(pagina_preventivo, ui.con_contador("Preventivo", preventivos_proximos), ":material/event_repeat:", "preventivo")
@@ -368,7 +377,8 @@ p_arbol = P(pagina_arbol, "Árbol de activos", ":material/account_tree:", "arbol
 p_fallas = P(render_fallas, ui.con_contador("Fallas y RCA", fallas_abiertas), ":material/troubleshoot:", "fallas")
 p_recepcion = P(render_checklists, "Recepción y entrega", ":material/swap_horiz:", "recepcion",
                 default=desde_qr_checklist and any(r in ("admin", "tecnico") for r in roles))
-p_repuestos = P(render_repuestos, ui.con_contador("Repuestos", stock_critico), ":material/inventory_2:", "repuestos")
+p_repuestos = P(render_repuestos, ui.con_contador("Repuestos", stock_critico), ":material/inventory_2:", "repuestos",
+                default=desde_qr_repuesto and rol == "admin")
 p_compras = P(pagina_compras, "Solicitudes de compra", ":material/shopping_cart:", "compras")
 p_comparativo = P(pagina_comparativo, "Comparativo de cotizaciones", ":material/balance:", "cotizaciones")
 p_terceros = P(render_terceros, ui.con_contador("Terceros", venc_terceros), ":material/local_shipping:", "terceros")
@@ -438,6 +448,8 @@ def paginas_de(r, principal):
             return False
         if r == "tecnico" and desde_qr_checklist:          # vino del QR de checklist: abre Recepción
             return ruta == "recepcion"
+        if r == "tecnico" and desde_qr_repuesto:           # escaneó la etiqueta de un repuesto
+            return ruta == "repuestos-consulta"
         return i == 0
     return [P(_como(r, f), titulo, icono, ruta, default=es_inicio(i, ruta)) for i, (f, titulo, icono, ruta) in enumerate(lista)]
 

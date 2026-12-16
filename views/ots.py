@@ -16,6 +16,7 @@ from database import ot_etapas as E
 from database import ots_servicio as S
 from database.permisos import solo_lectura
 from views import ui
+from database import stock as K
 from views.ot_expediente import render_expediente, calcular_costo_ot, nombre_tercero  # noqa: F401 (compatibilidad)
 
 ESTADOS_OT = S.ESTADOS_OT  # se mantiene el nombre por compatibilidad
@@ -70,7 +71,7 @@ def dialogo_nueva_ot(usuario):
         nro_ot = d5.text_input("N° OT OpenOrange")
         nro_oc = d6.text_input("N° OC OpenOrange")
         repuestos = get_repuestos_cached()
-        etiquetas = {f"{r.get('codigo_interno') or '#' + str(r.get('id'))} — {r.get('nombre')} (stock {r.get('stock_actual') or 0})": r
+        etiquetas = {f"{r.get('codigo_interno') or '#' + str(r.get('id'))} — {r.get('nombre')} (disponible {K.disponible(r)})": r
                      for r in repuestos}
         tabla = None
         if repuestos:
@@ -97,7 +98,7 @@ def dialogo_nueva_ot(usuario):
                 if r:
                     carrito.append({"repuesto_id": r["id"], "nombre": r["nombre"], "cantidad": int(fila["Cantidad"])})
         for item in carrito:
-            disponible = next((r.get("stock_actual") or 0 for r in repuestos if r["id"] == item["repuesto_id"]), 0)
+            disponible = next((K.disponible(r) for r in repuestos if r["id"] == item["repuesto_id"]), 0)
             pedido = sum(i["cantidad"] for i in carrito if i["repuesto_id"] == item["repuesto_id"])
             if pedido > disponible:
                 errores.append(f"No hay stock suficiente de {item['nombre']}: hay {disponible}, pediste {pedido}.")

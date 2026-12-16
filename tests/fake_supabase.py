@@ -174,12 +174,90 @@ def _siguiente_codigo_ot(db):
 
 
 def _consumir_repuesto(db, p_ot_id, p_repuesto_id, p_cantidad):
-    rep = next(r for r in db.tablas["repuestos"] if r["id"] == p_repuesto_id)
-    if (rep.get("stock_actual") or 0) < p_cantidad:
-        raise Exception("STOCK_INSUFICIENTE")
-    rep["stock_actual"] -= p_cantidad
-    db.nueva_fila("ot_repuestos", {"ot_id": p_ot_id, "repuesto_id": p_repuesto_id, "cantidad_usada": p_cantidad})
+    _movimiento_stock(db, p_repuesto_id, "Salida", p_cantidad, p_ot_id=p_ot_id)
     return None
+
+
+def _reservado_para(db, rep_id, ot_id, parada_id):
+    total = 0
+    for m in db.tablas["movimientos_stock"]:
+        if m["repuesto_id"] == rep_id and m["tipo"] in ("Reserva", "Liberación de reserva") and (
+                (ot_id is not None and m.get("ot_id") == ot_id) or (parada_id is not None and m.get("parada_id") == parada_id)):
+            total += m["cantidad"] if m["tipo"] == "Reserva" else -m["cantidad"]
+    return total
+
+
+def _movimiento_stock(db, p_repuesto_id, p_tipo, p_cantidad, p_usuario=None, p_ot_id=None, p_activo_id=None, p_destino=None,
+                      p_solicitud_compra_id=None, p_costo_unitario=None, p_moneda="PYG", p_observacion=None, p_parada_id=None):
+    """Como rpc_movimiento_stock de sql/09_stock.sql."""
+    if not p_cantidad or p_cantidad <= 0:
+        raise Exception({"message": "La cantidad tiene que ser mayor que cero."})
+    rep = next(r for r in db.tablas["repuestos"] if r["id"] == p_repuesto_id)
+    rep.setdefault("stock_reservado", 0)
+    fis, res = rep.get("stock_actual") or 0, rep.get("stock_reservado") or 0
+    activo = p_activo_id
+    if p_ot_id is not None and activo is None:
+        activo = next((o.get("maquina_id") for o in db.tablas["ots"] if o["id"] == p_ot_id), None)
+    costo = p_costo_unitario or rep.get("costo_unitario")
+    if p_tipo == "Entrada":
+        rep["stock_actual"] = fis + p_cantidad
+        if p_costo_unitario:
+            rep["costo_unitario"] = p_costo_unitario
+    elif p_tipo == "Salida":
+        if p_ot_id is None and not (p_destino or "").strip():
+            raise Exception({"message": "Una salida tiene que ir a una OT o tener un destino."})
+        propio = max(_reservado_para(db, rep["id"], p_ot_id, p_parada_id), 0) if (p_ot_id or p_parada_id) else 0
+        if p_cantidad > fis - (res - propio):
+            raise Exception({"message": f"STOCK_INSUFICIENTE: disponible {fis - (res - propio)}, pedido {p_cantidad}."})
+        libera = min(propio, p_cantidad)
+        rep["stock_actual"], rep["stock_reservado"] = fis - p_cantidad, res - libera
+        if libera:
+            db.nueva_fila("movimientos_stock", {"repuesto_id": rep["id"], "tipo": "Liberación de reserva", "cantidad": libera,
+                                                "ot_id": p_ot_id, "parada_id": p_parada_id, "fecha": datetime.now(timezone.utc).isoformat()})
+        if p_ot_id is not None:
+            db.nueva_fila("ot_repuestos", {"ot_id": p_ot_id, "repuesto_id": rep["id"], "cantidad_usada": p_cantidad,
+                                           "costo_unitario": costo, "activo_id": activo})
+    elif p_tipo == "Devolución":
+        usado = sum(c["cantidad_usada"] for c in db.tablas["ot_repuestos"] if c["ot_id"] == p_ot_id and c["repuesto_id"] == rep["id"])
+        if p_ot_id is None or p_cantidad > usado:
+            raise Exception({"message": f"Esa OT usó {usado} de este repuesto."})
+        rep["stock_actual"] = fis + p_cantidad
+        db.nueva_fila("ot_repuestos", {"ot_id": p_ot_id, "repuesto_id": rep["id"], "cantidad_usada": -p_cantidad,
+                                       "costo_unitario": costo, "activo_id": activo})
+    elif p_tipo == "Reserva":
+        if p_cantidad > fis - res:
+            raise Exception({"message": f"STOCK_INSUFICIENTE: disponible {fis - res}, pedido {p_cantidad}."})
+        rep["stock_reservado"] = res + p_cantidad
+    elif p_tipo == "Liberación de reserva":
+        if p_cantidad > _reservado_para(db, rep["id"], p_ot_id, p_parada_id):
+            raise Exception({"message": "No hay tanto reservado para eso."})
+        rep["stock_reservado"] = res - p_cantidad
+    else:
+        raise Exception({"message": "Tipo de movimiento no válido"})
+    m = db.nueva_fila("movimientos_stock", {
+        "repuesto_id": rep["id"], "tipo": p_tipo, "cantidad": p_cantidad, "stock_resultante": rep["stock_actual"],
+        "reservado_resultante": rep["stock_reservado"], "usuario": p_usuario, "ot_id": p_ot_id, "activo_id": activo,
+        "parada_id": p_parada_id, "solicitud_compra_id": p_solicitud_compra_id, "destino": p_destino, "costo_unitario": costo,
+        "moneda": p_moneda, "observacion": p_observacion, "fecha": datetime.now(timezone.utc).isoformat()})
+    return {"movimiento_id": m["id"], "stock_actual": rep["stock_actual"], "stock_reservado": rep["stock_reservado"],
+            "disponible": rep["stock_actual"] - rep["stock_reservado"]}
+
+
+def _ajuste_stock(db, p_repuesto_id, p_stock_contado, p_usuario=None, p_observacion=None):
+    rep = next(r for r in db.tablas["repuestos"] if r["id"] == p_repuesto_id)
+    dif = p_stock_contado - (rep.get("stock_actual") or 0)
+    if dif:
+        rep["stock_actual"] = p_stock_contado
+        db.nueva_fila("movimientos_stock", {"repuesto_id": rep["id"], "tipo": "Ajuste", "cantidad": dif, "usuario": p_usuario,
+                                            "stock_resultante": p_stock_contado, "observacion": p_observacion or "Ajuste por conteo físico",
+                                            "fecha": datetime.now(timezone.utc).isoformat()})
+    return {"stock_actual": rep["stock_actual"]}
+
+
+def _parecidos(db, p_texto, p_limite=5):
+    from database import stock as K
+    return [{"id": r["id"], "codigo_interno": r.get("codigo_interno"), "nombre": r.get("nombre"), "similitud": s}
+            for r, s in K.parecidos(p_texto, db.tablas["repuestos"], p_limite)]
 
 
 # --- Funciones de la carga de planillas (sql/06 y sql/07), como las llama la app con la clave secreta ---
@@ -304,7 +382,8 @@ class FakeSupabase:
                      "planillas_turnos_existentes": _turnos_existentes, "planillas_categorias_falla": lambda db: {},
                      "planillas_guardar_turno": _guardar_turno, "planillas_publicar_planificacion": _publicar,
                      "planillas_registrar_carga": _registrar,
-                     "rpc_crear_nodo": _crear_nodo, "rpc_mover_nodo": _mover_nodo, "rpc_baja_nodo": _baja_nodo}
+                     "rpc_crear_nodo": _crear_nodo, "rpc_movimiento_stock": _movimiento_stock, "rpc_ajuste_stock": _ajuste_stock,
+                     "rpc_repuestos_parecidos": _parecidos, "rpc_mover_nodo": _mover_nodo, "rpc_baja_nodo": _baja_nodo}
 
     def nueva_fila(self, tabla, datos):
         ahora = datetime.now(timezone.utc).isoformat()

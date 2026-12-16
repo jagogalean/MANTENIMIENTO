@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 
 import streamlit as st
 
-from database.conection import update_ot, delete_ot, consumir_repuesto_seguro, get_repuestos_cached, get_ot_repuestos
+from database.conection import update_ot, delete_ot, get_repuestos_cached
 from database import ot_etapas as E
 from database import ots_servicio as S
 from database.permisos import solo_lectura
@@ -453,7 +453,24 @@ def _tab_cotizaciones(ot, usuario):
             _form_cotizacion(ot, usuario, f"t{ot['id']}")
 
 
-def _tab_repuestos(ot, lectura=False):
+def opciones_repuestos(ot, repuestos):
+    """Repuestos para elegir en una OT: primero los instalados en su equipo y sus componentes (★), después el resto."""
+    from database import arbol as A
+    from database import stock as K
+    from database import stock_db as SD
+    arbol = A.Arbol(st.session_state.get("maquinas", []))
+    sugeridos = K.sugeridos_para(arbol, ot.get("maquina_id"), SD.activo_repuestos())
+    ordenados = K.ordenar_con_sugeridos(repuestos, sugeridos)
+    marcados = set(sugeridos)
+
+    def etiqueta(r):
+        return (("★ " if r["id"] in marcados else "") + f"{r.get('codigo_interno') or ''} {r.get('nombre')} "
+                f"(disponible {K.disponible(r)})").strip()
+    return [r["id"] for r in ordenados], {r["id"]: etiqueta(r) for r in ordenados}, len(marcados)
+
+
+def _tab_repuestos(ot, lectura=False, usuario=None):
+    from database import stock_db as SD
     oid = ot["id"]
     repuestos = get_repuestos_cached()
     mapa_rep = {r["id"]: r for r in repuestos}
@@ -461,33 +478,46 @@ def _tab_repuestos(ot, lectura=False):
     if consumos:
         st.dataframe([{"Repuesto": mapa_rep.get(c.get("repuesto_id"), {}).get("nombre", f"#{c.get('repuesto_id')}"),
                        "Cantidad": c.get("cantidad_usada"),
+                       "Movimiento": "Devolución" if (c.get("cantidad_usada") or 0) < 0 else "Salida",
                        "Costo": ui.formato_gs((c.get("cantidad_usada") or 0)
-                                              * (mapa_rep.get(c.get("repuesto_id"), {}).get("costo_unitario") or 0))}
+                                              * (c.get("costo_unitario") or mapa_rep.get(c.get("repuesto_id"), {}).get("costo_unitario") or 0))}
                       for c in consumos], hide_index=True, use_container_width=True)
     else:
         st.caption("No se usaron repuestos del almacén en esta OT.")
     if lectura or not repuestos or not E.esta_abierta(ot):
         return
+    ids, etiquetas, n_sug = opciones_repuestos(ot, repuestos)
+    accion = st.segmented_control("Qué hacer", ["Usar", "Reservar", "Devolver"], default="Usar", key=f"exp_rep_acc_{oid}",
+                                  help="Reservar: lo separa para esta OT sin sacarlo del pañol. Devolver: vuelve al stock lo que sobró.")
+    if accion == "Devolver":
+        usados = {}
+        for c in consumos:
+            usados[c["repuesto_id"]] = usados.get(c["repuesto_id"], 0) + int(c.get("cantidad_usada") or 0)
+        ids = [i for i in ids if usados.get(i, 0) > 0]
+        if not ids:
+            st.caption("No hay nada para devolver en esta OT.")
+            return
     c1, c2 = st.columns([3, 1])
-    rep_id = c1.selectbox("Agregar repuesto del almacén", list(mapa_rep), index=None, placeholder="Buscar por código o nombre",
-                          format_func=lambda i: f"{mapa_rep[i].get('codigo_interno') or ''} {mapa_rep[i].get('nombre')} "
-                                                f"(stock {mapa_rep[i].get('stock_actual') or 0})".strip(),
-                          key=f"exp_rep_{oid}")
+    rep_id = c1.selectbox("Repuesto del almacén", ids, index=None, placeholder="Buscar por código o nombre",
+                          format_func=lambda i: etiquetas[i], key=f"exp_rep_{oid}",
+                          help=f"★ = instalado en este equipo o sus componentes ({n_sug})." if n_sug else None)
     cantidad = c2.number_input("Cantidad", min_value=1, step=1, key=f"exp_cant_{oid}")
-    if st.button("Descontar del stock", key=f"exp_rep_btn_{oid}", disabled=rep_id is None):
+    tipo = {"Usar": "Salida", "Reservar": "Reserva", "Devolver": "Devolución"}.get(accion or "Usar")
+    boton = {"Salida": "Descontar del stock", "Reserva": "Reservar para esta OT", "Devolución": "Devolver al stock"}[tipo]
+    if st.button(boton, key=f"exp_rep_btn_{oid}", disabled=rep_id is None):
+        nombre = mapa_rep[rep_id]["nombre"]
         try:
-            consumir_repuesto_seguro(oid, rep_id, cantidad)
-        except ValueError:
-            st.error(f"No hay stock suficiente de {mapa_rep[rep_id]['nombre']}.")
+            SD.movimiento(rep_id, tipo, cantidad, S._nombre_usuario(usuario), ot_id=oid)
+        except SD.ErrorStock as e:
+            st.error(str(e))
             return
-        except Exception as e:
-            ui.error_amigable("No se pudo registrar el consumo.", e)
-            return
+        SD.refrescar()
         S.refrescar_repuestos()
-        st.session_state.ot_repuestos = get_ot_repuestos()
-        S.registrar_evento(oid, "sistema", f"Se usaron {cantidad} × {mapa_rep[rep_id]['nombre']} del almacén.", None,
-                           etapa=E.etapa_de(ot))
-        _flash(f"Se descontaron {cantidad} de {mapa_rep[rep_id]['nombre']}.")
+        texto = {"Salida": f"Se usaron {cantidad} × {nombre} del almacén.",
+                 "Reserva": f"Se reservaron {cantidad} × {nombre} para esta OT.",
+                 "Devolución": f"Se devolvieron {cantidad} × {nombre} al almacén."}[tipo]
+        S.registrar_evento(oid, "sistema", texto, usuario, etapa=E.etapa_de(ot))
+        _flash(texto)
 
 
 def _datos_lectura(ot, maquina):
@@ -905,7 +935,7 @@ def render_expediente(ot, usuario):
     with t_cot:
         _tab_cotizaciones(ot, usuario)
     with t_rep:
-        _tab_repuestos(ot, lectura)
+        _tab_repuestos(ot, lectura, usuario)
     with t_dat:
         if lectura:
             _datos_lectura(ot, maquina)

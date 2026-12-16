@@ -3,7 +3,7 @@
 
 - Árbol: elegís la máquina y ves todo lo que cuelga de ella, o buscás por código, nombre o ruta.
 - Ficha del nodo: ruta (migas de pan), componentes, historial de OTs y fallas incluyendo lo que cuelga,
-  tareas preventivas, QR propio y códigos anteriores. Agregar componente, editar, mover y dar de baja.
+  tareas preventivas, repuestos instalados (con su stock), QR propio y códigos anteriores. Agregar componente, editar, mover y dar de baja.
 - Carga masiva: plantillas de árbol y de tareas, con vista previa y errores marcados.
 - Códigos de respuesta de los pasos preventivos (solo el administrador).
 
@@ -192,6 +192,55 @@ def _qr(arbol, nodo_id):
         st.caption("El aviso llega a la bandeja de Avisos QR con este nodo ya elegido.")
 
 
+def _repuestos(arbol, nodo_id, ids, admin):
+    """Repuestos instalados en el nodo (y en lo que cuelga) con su disponible; gasto en repuestos del subárbol."""
+    from database import stock as K
+    from database import stock_db as SD
+    repuestos = {r["id"]: r for r in st.session_state.get("repuestos", [])}
+    instalados = SD.activo_repuestos()
+    incluir = st.toggle("Incluir los de sus componentes", value=True, key=f"arbol_rep_todos_{nodo_id}") \
+        if len(ids) > 1 else False
+    filas = K.instalados_en(instalados, ids if incluir else [nodo_id])
+    gasto = K.costo_repuestos_de(st.session_state.get("ot_repuestos", []), st.session_state.get("ots", []), ids,
+                                 st.session_state.get("repuestos", []))
+    st.metric("Gasto en repuestos (este nodo y sus componentes)", ui.formato_gs(gasto))
+    if filas:
+        st.dataframe(pd.DataFrame([{
+            "Nodo": arbol.codigo(a["activo_id"]), "Código": repuestos.get(a["repuesto_id"], {}).get("codigo_interno"),
+            "Repuesto": repuestos.get(a["repuesto_id"], {}).get("nombre", f"#{a['repuesto_id']}"),
+            "Instalados": a.get("cantidad_instalada"),
+            "Disponible": K.disponible(repuestos.get(a["repuesto_id"], {})),
+            "Ubicación": repuestos.get(a["repuesto_id"], {}).get("ubicacion") or "—",
+            "Estado": K.estado(repuestos[a["repuesto_id"]]) if a["repuesto_id"] in repuestos else "—",
+        } for a in filas]), hide_index=True, use_container_width=True)
+    else:
+        st.caption("No tiene repuestos asignados." + (" Agregalos abajo o con la carga masiva." if admin else ""))
+    if not admin or not repuestos:
+        return
+    with st.expander("Asignar o quitar repuestos de este nodo"):
+        c1, c2 = st.columns([3, 1])
+        rid = c1.selectbox("Repuesto", list(repuestos), index=None, placeholder="Buscar por código o nombre",
+                           format_func=lambda i: f"{repuestos[i].get('codigo_interno') or ''} {repuestos[i].get('nombre')}".strip(),
+                           key=f"arbol_rep_sel_{nodo_id}")
+        cant = c2.number_input("Instalados", min_value=1, step=1, key=f"arbol_rep_cant_{nodo_id}")
+        notas = st.text_input("Notas (opcional)", key=f"arbol_rep_notas_{nodo_id}", placeholder="Ej.: lado motor")
+        if st.button("Asignar", type="primary", disabled=rid is None, key=f"arbol_rep_add_{nodo_id}"):
+            try:
+                SD.guardar_activo_repuesto(nodo_id, rid, cant, notas)
+            except Exception as e:
+                ui.error_amigable("No se pudo asignar (¿está aplicado sql/09_stock.sql?).", e)
+            else:
+                _flash(f"{repuestos[rid].get('nombre')} asignado a {arbol.codigo(nodo_id)}.")
+        propios = K.instalados_en(instalados, [nodo_id])
+        if propios:
+            quitar = st.selectbox("Quitar", [a["id"] for a in propios], index=None, key=f"arbol_rep_quitar_{nodo_id}",
+                                  format_func=lambda i: next(repuestos.get(a["repuesto_id"], {}).get("nombre", "")
+                                                             for a in propios if a["id"] == i))
+            if quitar is not None and st.button("Quitar del nodo", key=f"arbol_rep_quitar_btn_{nodo_id}"):
+                SD.quitar_activo_repuesto(quitar)
+                _flash("Repuesto quitado del nodo (el stock no cambia).")
+
+
 def _ficha(arbol, nodo_id, admin):
     m = arbol.nodos[nodo_id]
     if st.button("← Volver al árbol", type="tertiary"):
@@ -248,8 +297,8 @@ def _ficha(arbol, nodo_id, admin):
 
     ids = set(arbol.descendientes(nodo_id))
     hijos = arbol.hijos_de(nodo_id)
-    t_comp, t_hist, t_tareas, t_qr, t_cod = st.tabs([f"Componentes ({len(hijos)})", "Historial", "Tareas preventivas",
-                                                     "QR", "Códigos anteriores"])
+    t_comp, t_hist, t_tareas, t_rep, t_qr, t_cod = st.tabs([f"Componentes ({len(hijos)})", "Historial", "Tareas preventivas",
+                                                            "Repuestos", "QR", "Códigos anteriores"])
     with t_comp:
         if hijos:
             _tabla_nodos(arbol, [(i, p) for i, p in arbol.en_orden(desde=nodo_id)][1:], f"arbol_hijos_{nodo_id}",
@@ -260,6 +309,8 @@ def _ficha(arbol, nodo_id, admin):
         _historial(arbol, ids)
     with t_tareas:
         _tareas(arbol, nodo_id, ids)
+    with t_rep:
+        _repuestos(arbol, nodo_id, ids, admin)
     with t_qr:
         _qr(arbol, nodo_id)
     with t_cod:
@@ -375,6 +426,35 @@ def _carga_masiva():
                     from database.conection import get_actividades
                     st.session_state.plan_actividades = get_actividades()
                     st.success(f"{n} tarea(s) cargadas ({nuevos} plan(es) nuevos).")
+
+    st.divider()
+    st.markdown("**3. Repuestos instalados** en cada nodo")
+    from database import stock as K
+    from database import stock_db as SD
+    c1, c2 = st.columns([1, 3])
+    c1.download_button("Plantilla de repuestos por nodo", data=K.plantilla_activo_repuestos(),
+                       file_name="Plantilla_repuestos_por_nodo.xlsx", key="dl_plantilla_activo_rep",
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    c2.caption("codigo_nodo, codigo_repuesto, cantidad y notas. Si el nodo ya tenía ese repuesto, se actualiza la cantidad.")
+    archivo_r = st.file_uploader("Excel de repuestos por nodo", type=["xlsx"], key="activo_rep_xlsx")
+    if archivo_r is not None:
+        try:
+            filas_r = K.validar_activo_repuestos(A.leer_plantilla(archivo_r.getvalue()), st.session_state.get("maquinas", []),
+                                                 st.session_state.get("repuestos", []))
+        except ValueError as e:
+            st.error(str(e))
+            filas_r = []
+        if filas_r:
+            malas = sum(1 for f in filas_r if f["errores"])
+            _vista_previa(filas_r, ["ruta", "repuesto", "cantidad", "notas"])
+            (st.warning if malas else st.success)(f"{len(filas_r) - malas} fila(s) listas"
+                                                  + (f", {malas} con problemas (no se cargan)." if malas else "."))
+            if st.button(f"Asignar {len(filas_r) - malas} repuesto(s)", type="primary", disabled=len(filas_r) == malas,
+                         key="activo_rep_importar"):
+                ok, fallidas = SD.importar_activo_repuestos(filas_r)
+                for fila, motivo in fallidas:
+                    st.error(f"Fila {fila}: {motivo}")
+                st.success(f"{ok} asignación(es) guardadas.")
 
 
 def _codigos_respuesta():
