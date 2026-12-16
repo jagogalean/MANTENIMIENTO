@@ -8,6 +8,7 @@ Reemplaza al Panel General y al Asistente del Día (sus cálculos se reutilizan)
 import streamlit as st
 
 from views import ui
+from database import stock as K
 from views.asistente import construir_agenda_del_dia, generar_resumen_ia
 from database.conection import get_presupuestos_cached
 from database import indicadores as I
@@ -290,14 +291,14 @@ def render_inicio(usuario, paginas, avisos_pendientes=None):
                     _ir_a(paginas, "ordenes", "Revisar avisos", "ini_avisos", vista_ot="avisos")
 
         criticos = sorted([r for r in repuestos if ui.bajo_minimo(r)],
-                          key=lambda r: (r.get("stock_actual") or 0))
+                          key=lambda r: K.disponible(r))
         with st.container(border=True):
             st.subheader(ui.con_contador("Stock bajo mínimo", len(criticos)))
             if not criticos:
                 st.caption("Todo el stock está por encima del mínimo.")
             for r in criticos[:5]:
-                color = "red" if (r.get("stock_actual") or 0) <= 0 else "orange"
-                st.markdown(f"{r.get('nombre')} :{color}-badge[{r.get('stock_actual') or 0} de "
+                color = "red" if K.disponible(r) <= 0 else "orange"
+                st.markdown(f"{r.get('nombre')} :{color}-badge[{K.disponible(r)} de "
                             f"{r.get('stock_minimo') or 0}]")
             if criticos:
                 _ir_a(paginas, "compras", "Pedir compra", "ini_compra")

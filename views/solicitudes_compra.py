@@ -283,11 +283,12 @@ def render_solicitudes_compra(usuario):
                                 s.get("codigo_articulo_oo")
                                 or (f"OO-{nueva_oc_oo.strip()}" if nueva_oc_oo.strip() else f"REP-SC-{s.get('id')}")
                             )
+                            # se crea en cero y la compra entra como movimiento «Entrada» con la referencia a esta solicitud
                             creado_rep = insert_repuesto({
                                 "nombre": s.get("item"),
                                 "codigo_interno": cod_interno_nuevo,
                                 "codigo_openorange": s.get("codigo_articulo_oo"),
-                                "stock_actual": cant_int,
+                                "stock_actual": 0,
                                 "stock_minimo": 1,
                                 "costo_unitario": int(costo_unit_gs)
                             })
@@ -296,14 +297,19 @@ def render_solicitudes_compra(usuario):
                         elif modo_stock == "EXISTENTE" and repuesto_id_elegido:
                             rep_obj = next((r for r in repuestos if r["id"] == repuesto_id_elegido), None)
                             if rep_obj:
-                                nuevo_stock = int(rep_obj.get("stock_actual", 0)) + cant_int
-                                patch_rep = {"stock_actual": nuevo_stock}
-                                if costo_unit_gs > 0:
-                                    patch_rep["costo_unitario"] = int(costo_unit_gs)
                                 if s.get("codigo_articulo_oo") and not rep_obj.get("codigo_openorange"):
-                                    patch_rep["codigo_openorange"] = s.get("codigo_articulo_oo")
-                                update_repuesto(repuesto_id_elegido, patch_rep)
+                                    update_repuesto(repuesto_id_elegido, {"codigo_openorange": s.get("codigo_articulo_oo")})
                                 patch["repuesto_id"] = repuesto_id_elegido
+                        if patch.get("repuesto_id") and cant_int > 0:
+                            from database import stock_db as SD
+                            try:
+                                SD.movimiento(patch["repuesto_id"], "Entrada", cant_int,
+                                              (st.session_state.get("usuario_actual") or {}).get("nombre"),
+                                              solicitud_compra_id=s.get("id"), costo_unitario=int(costo_unit_gs) or None,
+                                              observacion=f"Compra recibida (OC {nueva_oc_oo.strip() or 's/n'})")
+                            except SD.ErrorStock as e:
+                                st.error(f"No se pudo sumar al stock: {e}")
+                                st.stop()
 
                         patch["sumado_al_stock"] = True
                         patch["fecha_recepcion"] = ui.hoy().strftime("%Y-%m-%d")
