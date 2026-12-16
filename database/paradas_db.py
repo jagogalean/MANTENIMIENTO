@@ -135,7 +135,55 @@ def cerrar(parada_id, usuario=None, fin=None, mover_a=None):
     datos = _rpc("rpc_parada_cerrar", {"p_parada_id": parada_id, "p_usuario": usuario,
                                        "p_fin": fin.isoformat() if fin else None, "p_mover_a": mover_a})
     refrescar()
+    datos = dict(datos or {})
+    datos["planes_avanzados"], datos["planes_con_error"] = avanzar_planes(parada_id, fin, usuario)
     return datos
+
+
+def avanzar_planes(parada_id, fin=None, usuario=None):
+    """Los preventivos que se hicieron en la parada avanzan su próxima fecha, igual que al completar su OT:
+    si la OT del plan sigue abierta se completa (con la fecha de fin de la parada); si no hubo OT,
+    se registra la ejecución del plan directamente. Devuelve (avanzados, con_error)."""
+    from database import ots_servicio as S
+    from database import paradas as P
+    realizados = P.planes_realizados(items(parada_id))
+    if not realizados:
+        return 0, 0
+    fin_iso = fin.isoformat() if fin else None
+    avanzados = errores = 0
+    for item in realizados:
+        try:
+            ot_id = item.get("ot_generada_id")
+            ot = None
+            if ot_id:
+                filas = supabase.table("ots").select("*").eq("id", ot_id).execute().data or []
+                ot = filas[0] if filas else None
+            if ot and ot.get("estado") == "Completada":
+                continue                                   # ya avanzó al completarse la OT
+            if ot and ot.get("plan_id"):
+                ok, _ = S.cambiar_estado(ot, "Completada", extra={"fecha_fin": fin_iso} if fin_iso else None)
+                if not ok:
+                    errores += 1
+                    continue
+            else:
+                filas = supabase.table("planes_preventivos").select("*").eq("id", item["origen_id"]).execute().data or []
+                if not filas:
+                    continue
+                S.registrar_ejecucion_plan(filas[0], es_plan=True, fecha_realizada=fin.date() if fin else None)
+            avanzados += 1
+        except Exception as e:
+            log.warning("No se pudo avanzar el plan del trabajo %s: %s", item.get("id"), e)
+            errores += 1
+    refrescar(stock=False)
+    return avanzados, errores
+
+
+def traer_planes(parada_id, plan_ids, usuario=None):
+    """Suma a la parada los planes preventivos elegidos (los que ya están en otra parada se saltean)."""
+    n = _rpc("rpc_parada_traer_planes", {"p_parada_id": parada_id, "p_plan_ids": [int(i) for i in plan_ids],
+                                         "p_usuario": usuario})
+    refrescar(ots=False, stock=False)
+    return n
 
 
 def mover_pendientes(origen_id, destino_id, usuario=None, item_ids=None):

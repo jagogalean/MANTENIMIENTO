@@ -66,3 +66,8 @@ begin
     on conflict (anio) do update set ultimo = ot_contadores.ultimo + 1 returning ultimo into n;
     return 'OT-' || a || '-' || lpad(n::text, 4, '0');
 end $$;
+-- Plan preventivo: columnas que usa la migración 11 (paradas ↔ preventivos)
+alter table planes_preventivos add column if not exists ultima_ejecucion date, add column if not exists proxima_ejecucion date,
+  add column if not exists tipo text default 'Mantenimiento', add column if not exists costo_estimado numeric default 0,
+  add column if not exists horas_hombre numeric default 0, add column if not exists horas_parada numeric default 0,
+  add column if not exists tercero_id bigint references terceros(id) on delete set null;

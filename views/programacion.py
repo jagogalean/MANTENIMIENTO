@@ -72,6 +72,15 @@ def _presupuesto_por_mes():
     return resultado
 
 
+def _feriados():
+    """Feriados de la planta (Asistencia), para que ninguna primera fecha caiga en uno."""
+    try:
+        from database.asistencia_db import listar_feriados
+        return [f.get("fecha") for f in listar_feriados() or []]
+    except Exception:
+        return []
+
+
 def _guardar_fechas(cambios):
     errores = 0
     for pid, iso in cambios:
@@ -208,14 +217,14 @@ def render_programacion(usuario, mostrar_titulo=True):
             "Reparte los planes a lo largo del año buscando que no se acumulen paradas en la misma línea y semana, "
             "que no se junten muchas horas-hombre y que el gasto quede parejo mes a mes. Los planes grandes "
             "(Gs. 10 M o más, o que superan el máximo de parada) no se proponen antes de 30 días, para dar tiempo a "
-            "coordinar la parada y hacer la compra. Las primeras fechas son días hábiles; si una repetición cae sábado o domingo, la hacés el día hábil más cercano."
+            "coordinar la parada y hacer la compra. Las primeras fechas son días hábiles y no caen en los feriados de la planta; si una repetición cae sábado o domingo, la hacés el día hábil más cercano."
         )
         s1, s2 = st.columns(2)
         inicio = s1.date_input("Empezar a programar desde", value=_proximo_lunes(hoy), format="DD/MM/YYYY", key="prog_inicio")
         alcance = s2.radio("Qué planes reparto", ["Solo los que no tienen fecha", "Todos (reemplaza las fechas actuales)"], key="prog_alcance")
         if st.button("Calcular propuesta", key="prog_calcular"):
             fijos = {p["id"] for p in con_fecha} if alcance.startswith("Solo") else set()
-            propuesta = pg.sugerir_fechas(planes, mapa, inicio, fijos_ids=fijos, params=params)
+            propuesta = pg.sugerir_fechas(planes, mapa, inicio, fijos_ids=fijos, params=params, feriados=_feriados())
             st.session_state["prog_propuesta"] = {"fechas": {k: v.isoformat() for k, v in propuesta.items()},
                                                   "inicio": inicio.isoformat(), "alcance": alcance}
         prop = st.session_state.get("prog_propuesta")

@@ -435,8 +435,18 @@ def _crear_parada(db, p_nombre, p_tipo, p_fecha, p_hora_inicio="06:00", p_duraci
                                   "fecha": str(p_fecha), "hora_inicio": p_hora_inicio or "06:00", "duracion_h": p_duracion_h,
                                   "estado": "Planificación", "notas": p_notas, "creado_por": p_usuario,
                                   "inicio_real": None, "fin_real": None})
-    n = 0
+    n = prev = fuera = 0
     for t in db.tablas["plantillas_parada"]:
+        if t.get("activo", True) and t["tipo_parada"] == p_tipo and t.get("linea_id") in (None, p_linea_id) and t.get("plan_id"):
+            plan = _p_fila(db, "planes_preventivos", t["plan_id"])
+            if not plan:
+                continue
+            from database.paradas import plan_toca
+            if not plan_toca(plan, p_fecha):
+                fuera += 1
+            elif _agregar_plan(db, p["id"], plan["id"], p_usuario, "Preventivo (tarea fija)", t.get("bloque"), t.get("prioridad")):
+                prev += 1
+            continue
         if t.get("activo", True) and t["tipo_parada"] == p_tipo and t.get("linea_id") in (None, p_linea_id):
             db.nueva_fila("parada_items", {"parada_id": p["id"], "origen_tipo": "manual", "origen_id": None, "bloque": t["bloque"],
                                            "activo_id": t.get("activo_id") or p_linea_id, "descripcion": t["descripcion"],
@@ -444,7 +454,29 @@ def _crear_parada(db, p_nombre, p_tipo, p_fecha, p_hora_inicio="06:00", p_duraci
                                            "estado": "Pendiente", "ok": False, "ot_generada_id": None, "costo_gs": 0, "costo_usd": 0,
                                            "motivo": "Tarea fija de la parada"})
             n += 1
-    return {"parada_id": p["id"], "tareas_fijas": n}
+    return {"parada_id": p["id"], "tareas_fijas": n + prev, "preventivos": prev, "preventivos_no_vencen": fuera}
+
+
+def _agregar_plan(db, parada_id, plan_id, usuario, motivo, bloque=None, prioridad=None):
+    plan = _p_fila(db, "planes_preventivos", plan_id)
+    if not plan:
+        raise Exception({"message": f"No existe el plan preventivo {plan_id}."})
+    if any(i.get("origen_tipo") == "plan" and i.get("origen_id") == plan_id and i["estado"] in ("Pendiente", "Planificado", "Repuestos OK")
+           for i in db.tablas["parada_items"]):
+        return None
+    hp = float(plan.get("horas_parada") or 0)
+    return db.nueva_fila("parada_items", {
+        "parada_id": parada_id, "origen_tipo": "plan", "origen_id": plan_id, "bloque": bloque or "Planificado",
+        "activo_id": plan.get("maquina_id"), "descripcion": plan["nombre_plan"], "motivo": motivo,
+        "prioridad": prioridad or ("A" if hp >= 4 or plan.get("frecuencia_dias", 0) >= 365 else "B"),
+        "duracion_h": hp or plan.get("horas_hombre"), "estado": "Pendiente", "ok": False, "ot_generada_id": None,
+        "requiere_terceros": plan.get("tipo") == "Tercerizado", "tercero_id": plan.get("tercero_id"),
+        "costo_gs": plan.get("costo_estimado") or 0, "costo_usd": 0, "creado_por": usuario})["id"]
+
+
+def _parada_traer_planes(db, p_parada_id, p_plan_ids, p_usuario=None):
+    p = _p_abierta(db, p_parada_id)
+    return sum(1 for pid in p_plan_ids or [] if _agregar_plan(db, p["id"], pid, p_usuario, "Preventivo"))
 
 
 def _diferir_a_parada(db, p_parada_id, p_origen_tipo, p_origen_id, p_descripcion, p_motivo=None, p_activo_id=None,
@@ -545,9 +577,23 @@ def _parada_generar_ots(db, p_parada_id, p_usuario=None):
     n = 0
     for i in [i for i in db.tablas["parada_items"] if i["parada_id"] == p["id"] and i["bloque"] == "Planificado"
               and not i.get("ot_generada_id") and i["estado"] in ("Pendiente", "Planificado", "Repuestos OK")]:
+        abierta_plan = next((o for o in db.tablas["ots"] if i["origen_tipo"] == "plan" and o.get("plan_id") == i["origen_id"]
+                             and o.get("estado") != "Completada"), None)
         if i["origen_tipo"] == "ot" and (_p_fila(db, "ots", i["origen_id"]) or {}).get("estado") != "Completada":
             ot = _p_fila(db, "ots", i["origen_id"])
             ot.update({"etapa": "programada", "estado": "Pendiente", "esperando_a": None, "fecha_prometida": p["fecha"]})
+        elif abierta_plan:
+            ot = abierta_plan
+            ot.update({"etapa": "programada", "estado": "Pendiente", "fecha_prometida": p["fecha"]})
+        elif i["origen_tipo"] == "plan":
+            plan = _p_fila(db, "planes_preventivos", i["origen_id"])
+            acts = "\n".join(f"- {a['actividad']}" for a in db.tablas["plan_actividades"] if a.get("plan_id") == plan["id"])
+            ot = db.nueva_fila("ots", {"codigo": _siguiente_codigo_ot(db), "maquina_id": i["activo_id"] or plan["maquina_id"],
+                                       "tipo_mantenimiento": "Preventivo", "plan_id": plan["id"],
+                                       "descripcion": f"[Parada {p['nombre']}] {plan['nombre_plan']}" + (f"\n{acts}" if acts else ""),
+                                       "estado": "Pendiente", "etapa": "programada", "origen": "parada",
+                                       "prioridad": {"A": "Alta", "C": "Baja"}.get(i["prioridad"], "Media"),
+                                       "fecha_inicio": datetime.now(timezone.utc).isoformat(), "fecha_prometida": p["fecha"]})
         else:
             if not i.get("activo_id"):
                 continue
@@ -633,7 +679,8 @@ RPCS_PARADAS = {"rpc_crear_parada": _crear_parada, "rpc_diferir_a_parada": _dife
                 "rpc_parada_item_repuesto": _parada_item_repuesto, "rpc_parada_quitar_repuesto": _parada_quitar_repuesto,
                 "rpc_parada_reservar": _parada_reservar, "rpc_parada_cancelar_item": _parada_cancelar_item,
                 "rpc_parada_generar_ots": _parada_generar_ots, "rpc_parada_iniciar": _parada_iniciar,
-                "rpc_parada_mover_pendientes": _parada_mover_pendientes, "rpc_parada_cerrar": _parada_cerrar}
+                "rpc_parada_mover_pendientes": _parada_mover_pendientes, "rpc_parada_cerrar": _parada_cerrar,
+                "rpc_parada_traer_planes": _parada_traer_planes}
 
 
 class FakeSupabase:
