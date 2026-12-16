@@ -284,6 +284,78 @@ def render_calendario(mostrar_titulo=True):
         st.warning("Todavía no hay tareas cargadas en Preventivo → Planes. Cargá al menos una para poder generar el calendario.")
         return
 
+    tab_anual, tab_mes = st.tabs(["Plan anual por sector", "Calendario por mes"])
+    with tab_anual:
+        _plan_anual(maquinas, planes, ejecuciones)
+    with tab_mes:
+        _calendario_por_mes(maquinas, planes, ejecuciones, actividades_todas)
+
+
+def _plan_anual(maquinas, planes, ejecuciones):
+    """Plan anual de preventivos: sector › máquina › plan, con los días de cada mes. Excel y PDF para imprimir en A3."""
+    from database import arbol as A
+    from database import mapa_preventivos as MP
+
+    hoy = ui.hoy()
+    arbol = A.Arbol(maquinas)
+    c1, c2, c3 = st.columns([1, 3, 1], vertical_alignment="bottom")
+    anio = c1.number_input("Año", min_value=2020, max_value=2100, value=hoy.year + (1 if hoy.month == 12 else 0), step=1,
+                           key="plan_anual_anio")
+    compras = c3.checkbox("Incluir compras", value=True, key="plan_anual_compras")
+    mapa = MP.armar_mapa(planes, arbol, ejecuciones, int(anio), incluir_compras=compras)
+    sectores = [s["sector"] for s in mapa]
+    elegidos = c2.multiselect("Sectores", sectores, placeholder="Todos los sectores", key="plan_anual_sectores")
+    if elegidos:
+        mapa = [s for s in mapa if s["sector"] in elegidos]
+    if not any(m["planes"] for s in mapa for m in s["maquinas"]):
+        st.info("No hay preventivos con fecha para ese año. Asigná las fechas en Programación de preventivos.")
+        return
+    tot = MP.totales_por_mes(mapa)
+    k = st.columns(4)
+    k[0].metric("Preventivos en el año", sum(t["eventos"] for t in tot.values()))
+    k[1].metric("Horas-hombre", f"{sum(t['hh'] for t in tot.values()):,.0f}".replace(",", "."))
+    k[2].metric("Horas con máquina parada", f"{sum(t['hp'] for t in tot.values()):,.0f}".replace(",", "."))
+    k[3].metric("Costo estimado", ui.formato_gs(sum(t["costo"] for t in tot.values())))
+
+    filas = MP.tabla_vista(mapa)
+    df = pd.DataFrame(filas)
+    colores = df[["_fondo", "_letra"]]
+    df = df.drop(columns=["_fondo", "_letra"])
+
+    def _pintar(fila):
+        fondo, letra = colores.loc[fila.name, "_fondo"], colores.loc[fila.name, "_letra"]
+        return [f"background-color: #{fondo}; color: #{letra}; font-weight: 600; text-align: center"
+                if (c in MP.MESES_ABR or c == "Frecuencia") and fila[c] else "" for c in fila.index]
+
+    st.dataframe(df.style.apply(_pintar, axis=1), use_container_width=True, hide_index=True, height=520,
+                 column_config={"Plan": st.column_config.TextColumn(width="medium"),
+                                **{m: st.column_config.TextColumn(width="small") for m in MP.MESES_ABR}})
+    st.caption("Cada número es el día del mes en que toca el preventivo; ✓ = realizado. El color es la frecuencia.")
+
+    resumen = pd.DataFrame([{"Sector": r["sector"], **{MP.MESES_ABR[m - 1]: r["meses"][m] or None for m in range(1, 13)},
+                             "Total": r["eventos"], "HH": round(r["hh"], 1), "Costo (Gs.)": ui.formato_gs(r["costo"])}
+                            for r in MP.resumen_por_sector(mapa)])
+    with st.expander("Resumen por sector y mes"):
+        st.dataframe(resumen, use_container_width=True, hide_index=True)
+
+    usuario = st.session_state.get("usuario_actual") or {}
+    titulo = ", ".join(elegidos) if elegidos else "Todos los sectores"
+    if st.button("Preparar Excel y PDF para imprimir", icon=":material/print:", key="plan_anual_preparar"):
+        with st.spinner("Armando el plan anual…"):
+            st.session_state["plan_anual_archivos"] = (
+                int(anio), MP.excel_mapa(mapa, int(anio), titulo_extra=titulo, generado_por=usuario.get("nombre") or ""),
+                MP.pdf_mapa(mapa, int(anio), titulo_extra=titulo, generado_por=usuario.get("nombre") or ""))
+    archivos = st.session_state.get("plan_anual_archivos")
+    if archivos and archivos[0] == int(anio):
+        d1, d2 = st.columns(2)
+        d1.download_button("Descargar Excel", archivos[1], file_name=f"Plan_anual_preventivos_{anio}.xlsx",
+                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                           icon=":material/table_view:", use_container_width=True)
+        d2.download_button("Descargar PDF (A3)", archivos[2], file_name=f"Plan_anual_preventivos_{anio}.pdf",
+                           mime="application/pdf", icon=":material/picture_as_pdf:", use_container_width=True)
+
+
+def _calendario_por_mes(maquinas, planes, ejecuciones, actividades_todas):
     map_maquina_nombre = {m["id"]: m["nombre"] for m in maquinas}
     dict_maquinas = {m["nombre"]: m["id"] for m in maquinas}
     opciones_maquina = ["Todas las Máquinas"] + list(dict_maquinas.keys())
