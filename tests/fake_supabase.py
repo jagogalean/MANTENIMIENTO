@@ -218,6 +218,73 @@ def _registrar(db, p_planilla, p_archivo, p_hash, p_resultado, p_equipo=None, p_
                                                 "cargado_por": p_cargado_por or "App"})["id"]
 
 
+def _arbol_nivel(db, i):
+    n, m = 1, _arbol_nodo(db, i)
+    while m and m.get("parent_id"):
+        n, m = n + 1, _arbol_nodo(db, m["parent_id"])
+    return n
+
+
+def _arbol_nodo(db, i):
+    return next((m for m in db.tablas["maquinas"] if m.get("id") == i), None)
+
+
+def _arbol_codigo_libre(db, padre, nivel):
+    from database import arbol as A
+    usados = {m.get("codigo_jerarquico") for m in db.tablas["maquinas"]}
+    return A.siguiente_codigo(padre.get("codigo_jerarquico") if padre else "", nivel, usados)
+
+
+def _crear_nodo(db, p_parent_id, p_nombre, p_tipo_nodo=None, p_descripcion=None, p_codigo=None):
+    """Como rpc_crear_nodo de sql/08_arbol_activos.sql (sin el bloqueo, que en memoria no hace falta)."""
+    from database import arbol as A
+    padre = _arbol_nodo(db, p_parent_id) if p_parent_id is not None else None
+    if p_parent_id is not None and (padre is None or padre.get("activo") is False):
+        raise Exception({"message": "El padre no existe o está dado de baja."})
+    nivel = _arbol_nivel(db, p_parent_id) + 1 if padre else 1
+    if nivel > A.PROFUNDIDAD_MAXIMA:
+        raise Exception({"message": f"Se superó la profundidad máxima ({A.PROFUNDIDAD_MAXIMA} niveles)."})
+    codigo = p_codigo or _arbol_codigo_libre(db, padre, nivel)
+    if any(m.get("codigo_jerarquico") == codigo for m in db.tablas["maquinas"]):
+        raise Exception({"message": f"El código {codigo} ya existe."})
+    fila = db.nueva_fila("maquinas", {
+        "nombre": p_nombre, "descripcion": p_descripcion, "parent_id": p_parent_id, "codigo_jerarquico": codigo,
+        "codigo": codigo, "nivel": nivel, "tipo_nodo": p_tipo_nodo or A.tipo_por_nivel(nivel), "activo": True,
+        "seccion": (padre or {}).get("seccion"), "linea": (padre or {}).get("linea"),
+        "orden": len([m for m in db.tablas["maquinas"] if m.get("parent_id") == p_parent_id]) + 1})
+    return {"id": fila["id"], "codigo_jerarquico": codigo, "nivel": nivel, "tipo_nodo": fila["tipo_nodo"]}
+
+
+def _mover_nodo(db, p_nodo_id, p_nuevo_parent_id):
+    from database import arbol as A
+    arbol = A.Arbol(db.tablas["maquinas"])
+    if p_nuevo_parent_id is not None and p_nuevo_parent_id in arbol.descendientes(p_nodo_id):
+        raise Exception({"message": "No se puede mover un nodo debajo de sí mismo."})
+    nodo = _arbol_nodo(db, p_nodo_id)
+    nodo["parent_id"] = p_nuevo_parent_id
+    cambios = 0
+    for i in A.Arbol(db.tablas["maquinas"]).descendientes(p_nodo_id):     # padres antes que hijos
+        m = _arbol_nodo(db, i)
+        anterior, nivel = m.get("codigo_jerarquico"), _arbol_nivel(db, i)
+        m["codigo_jerarquico"] = None
+        m["codigo_jerarquico"] = _arbol_codigo_libre(db, _arbol_nodo(db, m.get("parent_id")), nivel)
+        m["nivel"], m["tipo_nodo"] = nivel, A.tipo_por_nivel(nivel)
+        if m.get("codigo") == anterior:
+            m["codigo"] = m["codigo_jerarquico"]
+        db.nueva_fila("historial_codigos_activos", {"activo_id": i, "codigo_anterior": anterior,
+                                                    "codigo_nuevo": m["codigo_jerarquico"], "motivo": "Movido"})
+        cambios += 1
+    return {"id": p_nodo_id, "codigo_jerarquico": nodo["codigo_jerarquico"], "cambios": cambios}
+
+
+def _baja_nodo(db, p_nodo_id, p_activo=False):
+    from database import arbol as A
+    ids = A.Arbol(db.tablas["maquinas"]).descendientes(p_nodo_id) if not p_activo else [p_nodo_id]
+    for i in ids:
+        _arbol_nodo(db, i)["activo"] = bool(p_activo)
+    return len(ids)
+
+
 class FakeSupabase:
     DEFECTOS = {
         "ots": {"responsable": "yo", "maquina_parada": False},
@@ -236,7 +303,8 @@ class FakeSupabase:
                      "planillas_pendientes": _pendientes, "planillas_ultima_carga": _ultima_carga,
                      "planillas_turnos_existentes": _turnos_existentes, "planillas_categorias_falla": lambda db: {},
                      "planillas_guardar_turno": _guardar_turno, "planillas_publicar_planificacion": _publicar,
-                     "planillas_registrar_carga": _registrar}
+                     "planillas_registrar_carga": _registrar,
+                     "rpc_crear_nodo": _crear_nodo, "rpc_mover_nodo": _mover_nodo, "rpc_baja_nodo": _baja_nodo}
 
     def nueva_fila(self, tabla, datos):
         ahora = datetime.now(timezone.utc).isoformat()

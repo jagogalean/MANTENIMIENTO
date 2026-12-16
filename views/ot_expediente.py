@@ -4,7 +4,8 @@ Expediente de una OT: todo lo de una reparación en una sola pantalla.
 - Encabezado: máquina, etapa, a quién se espera, desde cuándo, fecha prometida y
   si la máquina está parada (con las horas corriendo).
 - Una acción principal según la etapa (siempre hay un solo paso obvio).
-- Pestañas: Bitácora (notas y fotos) · Cotizaciones · Repuestos · Datos y costos.
+- Pestañas: Pasos del preventivo (si viene de un plan) · Bitácora (notas y fotos) · Cotizaciones ·
+  Repuestos · Datos y costos.
 - La aprobación de cotizaciones de gerencia también vive acá (render_aprobaciones).
 
 Las reglas están en database/ots_servicio.py y database/ot_etapas.py.
@@ -730,6 +731,99 @@ def render_aprobaciones(usuario, ot_id=None, compacto=False):
 
 
 # ------------------------------------------------------------------
+# Pasos del preventivo: código de respuesta por tarea (negativo → correctiva)
+# ------------------------------------------------------------------
+def _actividades_de_plan(plan_id):
+    acts = [a for a in st.session_state.get("plan_actividades", []) if a.get("plan_id") == plan_id]
+    return sorted(acts, key=lambda a: (str(a.get("id"))))
+
+
+def _tab_pasos(ot, usuario, lectura=False):
+    from database import arbol as A
+    from database import arbol_db as D
+
+    oid = ot["id"]
+    acts = _actividades_de_plan(ot.get("plan_id"))
+    if not acts:
+        st.caption("El plan de esta OT no tiene tareas cargadas.")
+        return
+    arbol = A.Arbol(st.session_state.get("maquinas", []))
+    pasos = {p.get("actividad_id"): p for p in D.pasos_de_ot(oid)}
+    codigos = D.codigos_respuesta()
+    textos = dict(codigos)
+    opciones = [None] + [c for c, _ in codigos]
+    hechos = sum(1 for a in acts if (pasos.get(a.get("id")) or {}).get("codigo_respuesta") is not None)
+    st.caption(f"{hechos} de {len(acts)} tareas con código de respuesta. Los códigos negativos (−) indican "
+               "un problema: desde acá se abre la OT correctiva para esa parte.")
+
+    with st.form(f"pasos_{oid}", border=False):
+        elegidos = {}
+        for i, a in enumerate(acts, start=1):
+            paso = pasos.get(a.get("id")) or {}
+            activo_id = a.get("activo_id") or ot.get("maquina_id")
+            with st.container(border=True):
+                st.markdown(f"**{i}. {ui.texto_md(a.get('actividad'))}**")
+                datos = [arbol.etiqueta(activo_id) if activo_id in arbol.nodos else None, a.get("tipo_tarea"),
+                         a.get("especialidad"), f"{a['duracion_min']} min" if a.get("duracion_min") else None,
+                         "con máquina parada" if a.get("requiere_parada") else None,
+                         f"Lubricante: {a.get('lubricante')} {a.get('cantidad_lubricante') or ''}".strip()
+                         if a.get("lubricante") else None]
+                st.caption(" · ".join(str(x) for x in datos if x))
+                actual = paso.get("codigo_respuesta")
+                c1, c2 = st.columns([1.2, 2])
+                codigo = c1.selectbox("Código de respuesta", opciones, key=f"paso_cod_{oid}_{a.get('id')}",
+                                      index=opciones.index(actual) if actual in opciones else 0, disabled=lectura,
+                                      format_func=lambda c: "Sin responder" if c is None else A.texto_codigo(c, textos.get(c, "")))
+                obs = c2.text_input("Observación", value=paso.get("observacion") or "", disabled=lectura,
+                                    key=f"paso_obs_{oid}_{a.get('id')}")
+                elegidos[a.get("id")] = (a, codigo, obs, activo_id)
+        guardar = st.form_submit_button("Guardar pasos", type="primary", disabled=lectura)
+    if guardar:
+        cambios = 0
+        try:
+            for aid, (a, codigo, obs, activo_id) in elegidos.items():
+                previo = pasos.get(aid) or {}
+                if codigo == previo.get("codigo_respuesta") and (obs or "").strip() == (previo.get("observacion") or ""):
+                    continue
+                D.guardar_paso(oid, a, codigo, obs, S._nombre_usuario(usuario), activo_id)
+                cambios += 1
+        except Exception as e:
+            ui.error_amigable("No se pudieron guardar los pasos (¿falta aplicar sql/08_arbol_activos.sql?).", e)
+            return
+        _flash(f"{cambios} paso(s) guardados." if cambios else "No había cambios.")
+
+    negativos = [p for p in pasos.values() if A.es_negativo(p.get("codigo_respuesta"))]
+    if not negativos:
+        return
+    st.markdown("**Tareas con problema**")
+    por_id = {o.get("id"): o for o in st.session_state.get("ots", [])}
+    for p in negativos:
+        nombre = arbol.etiqueta(p.get("activo_id")) if p.get("activo_id") in arbol.nodos else ""
+        texto = f"{A.texto_codigo(p['codigo_respuesta'], textos.get(p['codigo_respuesta'], ''))} · {p.get('descripcion')}"
+        c1, c2 = st.columns([3, 1.3], vertical_alignment="center")
+        c1.markdown(f":red[{ui.texto_md(texto)}]" + (f"  \n:gray[{ui.texto_md(nombre)}]" if nombre else ""))
+        correctiva = por_id.get(p.get("ot_correctiva_id"))
+        if p.get("ot_correctiva_id"):
+            c2.caption(f"Correctiva: {correctiva.get('codigo') if correctiva else 'creada'}")
+        elif not lectura and c2.button("Crear OT correctiva", key=f"paso_corr_{p.get('id')}", use_container_width=True):
+            descripcion = (f"Detectado en el preventivo {ot.get('codigo')}: {p.get('descripcion')} "
+                           f"({A.texto_codigo(p['codigo_respuesta'], textos.get(p['codigo_respuesta'], ''))})"
+                           + (f". {p['observacion']}" if p.get("observacion") else ""))
+            try:
+                codigo, _ = S.crear_ot({"maquina_id": p.get("activo_id") or ot.get("maquina_id"),
+                                        "tipo_mantenimiento": "Correctivo", "descripcion": descripcion,
+                                        "prioridad": "Media", "usuario": usuario, "origen": "coordinador"})
+                nueva = next((o for o in st.session_state.get("ots", []) if o.get("codigo") == codigo), None)
+                if nueva:
+                    D.vincular_correctiva(p.get("id"), nueva["id"])
+                S.registrar_evento(oid, "sistema", f"Se abrió la OT correctiva {codigo} por: {p.get('descripcion')}.", usuario)
+            except Exception as e:
+                ui.error_amigable("No se pudo crear la OT correctiva.", e)
+                return
+            _flash(f"OT correctiva {codigo} creada.")
+
+
+# ------------------------------------------------------------------
 # Pantalla del expediente
 # ------------------------------------------------------------------
 def render_expediente(ot, usuario):
@@ -796,7 +890,16 @@ def render_expediente(ot, usuario):
     except Exception:
         n_cot = 0
     n_rep = len([c for c in st.session_state.get("ot_repuestos", []) if c.get("ot_id") == oid])
-    t_bit, t_cot, t_rep, t_dat = st.tabs(["Bitácora", f"Cotizaciones ({n_cot})", f"Repuestos ({n_rep})", "Datos y costos"])
+    n_pasos = len(_actividades_de_plan(ot.get("plan_id"))) if ot.get("plan_id") else 0
+    nombres = ["Bitácora", f"Cotizaciones ({n_cot})", f"Repuestos ({n_rep})", "Datos y costos"]
+    if n_pasos:
+        nombres.insert(0, f"Pasos del preventivo ({n_pasos})")
+    pestanas = st.tabs(nombres)
+    if n_pasos:
+        with pestanas[0]:
+            _tab_pasos(ot, usuario, lectura)
+        pestanas = pestanas[1:]
+    t_bit, t_cot, t_rep, t_dat = pestanas
     with t_bit:
         _tab_bitacora(ot, usuario)
     with t_cot:

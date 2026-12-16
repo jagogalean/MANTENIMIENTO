@@ -31,6 +31,11 @@ Para guardarlas acá (una sola vez):
 | `05_seguridad_funciones.sql` | Las funciones de stock, OTs y PIN solo se pueden llamar desde la app (clave secreta); las de las rondas QR siguen públicas | Sí, 01/12/2026 |
 | `06_carga_automatica_planillas.sql` | Carga automática de planillas: funciones `planillas_*` que verifican el rol del usuario, tabla `cargas_automaticas`, `prod_turnos.excel_hash` e índice único (fecha, hora de inicio, operador) | Sí, 03/12/2026 |
 | `07_planillas_entrantes.sql` | Plan B sin programa: carpeta privada `planillas-entrantes` (solo suben logística/planificación), `planillas_pendientes()` para la app y `planillas_registrar_carga` con quién subió el archivo | Sí, 03/12/2026 |
+| `08_arbol_activos.sql` | Árbol de activos sobre `maquinas` (sin tabla nueva): `parent_id`, `codigo_jerarquico` (001 / 001A / 001A01 / 001A01a…), `nivel`, `tipo_nodo`, `orden`, `activo`; RPC `rpc_crear_nodo`, `rpc_mover_nodo` (con `historial_codigos_activos`) y `rpc_baja_nodo` (baja lógica, no se borra); vista `v_arbol_activos`, `fn_descendientes`; tareas preventivas por nodo en `plan_actividades`; `codigos_respuesta` y `ot_pasos` | No (pendiente de aprobación) |
+| `08b_r9_arbol_opcional.sql` | **Opcional, solo con confirmación de Javier**: cuelga las 20 partes `R9-*` debajo de la máquina R9 (001A…001T) y les saca el prefijo «COEX R9 › » del nombre. Los periféricos quedan como máquinas propias | No |
+
+Pruebas del SQL en un Postgres local: `tests/sql/esquema_base.sql`, después `08`, `08b` y `tests/sql/test_08_arbol.sql`
+(tiene que terminar con «PRUEBAS DEL ÁRBOL OK» y «PERMISOS OK»).
 
 ## Regla a partir de ahora
 

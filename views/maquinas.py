@@ -8,6 +8,7 @@ from datetime import timedelta
 
 import pandas as pd
 
+from database import arbol as A
 from database import ots_servicio as S
 from views import ui
 
@@ -141,18 +142,25 @@ def _dialogo_nueva():
         st.rerun()
 
 
-def _resumen_por_maquina(maquinas):
-    """OTs abiertas, parada y próximo preventivo de cada máquina."""
+def _resumen_por_maquina(maquinas, arbol=None):
+    """OTs abiertas, parada y próximo preventivo de cada máquina (sumando lo de sus componentes del árbol)."""
     ots = st.session_state.get("ots", [])
     planes = st.session_state.get("planes", [])
+    arbol = arbol or A.Arbol(maquinas)
     datos = {m["id"]: {"abiertas": 0, "parada": False, "proximo": None} for m in maquinas}
+
+    def de(maquina_id):
+        if maquina_id in datos:
+            return datos[maquina_id]
+        return datos.get(arbol.raiz(maquina_id)) if maquina_id in arbol.nodos else None
+
     for o in ots:
-        d = datos.get(o.get("maquina_id"))
+        d = de(o.get("maquina_id"))
         if d is not None and o.get("estado") != "Completada":
             d["abiertas"] += 1
             d["parada"] = d["parada"] or S.es_parada(o)
     for p in planes:
-        d = datos.get(p.get("maquina_id"))
+        d = de(p.get("maquina_id"))
         f = ui.a_fecha(p.get("proxima_ejecucion"))
         if d is not None and f and (d["proximo"] is None or f < d["proximo"]):
             d["proximo"] = f
@@ -160,7 +168,10 @@ def _resumen_por_maquina(maquinas):
 
 
 def _lista(todas):
-    datos = _resumen_por_maquina(todas)
+    """Solo las máquinas (raíces del árbol); buscar un componente muestra la máquina a la que pertenece."""
+    arbol = A.Arbol(todas)
+    raices = [arbol.nodos[i] for i in arbol.raices() if arbol.activo(i)]
+    datos = _resumen_por_maquina(raices, arbol)
     c1, c2, c3 = st.columns([3, 1.5, 1.5])
     texto = c1.text_input("Buscar", placeholder="Nombre, código, tag, sección o descripción", key="maq_buscar",
                           label_visibility="collapsed")
@@ -169,7 +180,8 @@ def _lista(todas):
                            format_func=lambda x: "Todas las secciones" if x == "Todas" else x)
     crit = c3.selectbox("Criticidad", ["Todas", "A", "B", "C"], key="maq_f_crit", label_visibility="collapsed",
                         format_func=lambda x: "Toda criticidad" if x == "Todas" else CRIT_LABELS[x])
-    lista = buscar_maquinas(todas, texto, seccion, crit)
+    ids = {arbol.raiz(m["id"]) for m in buscar_maquinas([x for x in todas if arbol.activo(x["id"])], texto, seccion, "Todas")}
+    lista = [m for m in raices if m["id"] in ids and (crit == "Todas" or m.get("criticidad") == crit)]
     lista = sorted(lista, key=lambda m: (not datos[m["id"]]["parada"], str(m.get("seccion") or ""), str(m.get("nombre") or "").casefold()))
     if not lista:
         ui.estado_vacio("Ninguna máquina coincide con la búsqueda.")
@@ -181,6 +193,7 @@ def _lista(todas):
         "Máquina": m.get("nombre"),
         "Sección": m.get("seccion") or "—",
         "Criticidad": m.get("criticidad") or "—",
+        "Componentes": len(arbol.descendientes(m["id"])) - 1,
         "Estado": "Parada" if datos[m["id"]]["parada"] else "Operando",
         "OTs abiertas": datos[m["id"]]["abiertas"],
         "Próximo preventivo": (("Vencido " if datos[m["id"]]["proximo"] < hoy else "") + datos[m["id"]]["proximo"].strftime("%d/%m/%Y"))
@@ -189,7 +202,8 @@ def _lista(todas):
     evento = st.dataframe(df, hide_index=True, use_container_width=True, on_select="rerun", selection_mode="single-row",
                           key="maq_tabla", column_order=[c for c in df.columns if c != "id"],
                           height=min(38 + 35 * len(df), 600))
-    st.caption(f"{len(lista)} de {len(todas)} máquinas. Tocá una fila para abrir su ficha.")
+    st.caption(f"{len(lista)} de {len(raices)} máquinas. Tocá una fila para abrir su ficha; "
+               "las partes de cada máquina están en «Árbol de activos».")
     filas = evento.selection.rows if evento and evento.selection else []
     if filas and filas[0] < len(df):
         valor = df.iloc[filas[0]]["id"]
@@ -200,8 +214,9 @@ def _lista(todas):
 def _ficha(m, lectura=False):
     mid = m["id"]
     hoy = ui.hoy()
-    ots = [o for o in st.session_state.get("ots", []) if o.get("maquina_id") == mid]
-    planes = [p for p in st.session_state.get("planes", []) if p.get("maquina_id") == mid]
+    subarbol = A.subarbol_ids(st.session_state.get("maquinas", []), mid) or {mid}
+    ots = [o for o in st.session_state.get("ots", []) if o.get("maquina_id") in subarbol]
+    planes = [p for p in st.session_state.get("planes", []) if p.get("maquina_id") in subarbol]
     abiertas = [o for o in ots if o.get("estado") != "Completada"]
     parada = any(S.es_parada(o) for o in abiertas)
 
@@ -212,6 +227,8 @@ def _ficha(m, lectura=False):
     st.subheader(m.get("nombre") or "Máquina")
     st.caption(" · ".join(x for x in [m.get("codigo"), f"Tag {m.get('tag')}" if m.get("tag") else None,
                                        m.get("seccion")] if x))
+    if len(subarbol) > 1:
+        st.caption(f"Incluye el historial y los planes de sus {len(subarbol) - 1} componentes (ver «Árbol de activos»).")
     st.markdown((":red-badge[Parada]" if parada else ":green-badge[Operando]")
                 + f" :{CRIT_COLOR.get(m.get('criticidad'), 'gray')}-badge[Criticidad {m.get('criticidad') or '—'}]"
                 + f" :gray-badge[Parada: {ui.formato_gs(m.get('costo_hora_parada'))} / h]")
