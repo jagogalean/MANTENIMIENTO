@@ -363,6 +363,279 @@ def _baja_nodo(db, p_nodo_id, p_activo=False):
     return len(ids)
 
 
+# ------------------------------------------------------------------
+# Paradas (como sql/10_paradas.sql; las reglas finas se prueban en Postgres con test_10_paradas.sql)
+# ------------------------------------------------------------------
+def _p_fila(db, tabla, i):
+    return next((f for f in db.tablas[tabla] if f["id"] == i), None)
+
+
+def _p_ok_estado(item):
+    item["ok"] = item.get("estado") == "Realizado"
+
+
+def _p_estado_item(db, item_id):
+    reps = [r for r in db.tablas["parada_item_repuestos"] if r["item_id"] == item_id]
+    item = _p_fila(db, "parada_items", item_id)
+    listo = all(r.get("estado_compra") == "Recibido" or (r.get("repuesto_id") and r["cantidad_reservada"] >= r["cantidad"])
+                for r in reps)
+    if reps and listo and item["estado"] in ("Pendiente", "Planificado"):
+        item["estado"] = "Repuestos OK"
+    elif reps and not listo and item["estado"] == "Repuestos OK":
+        item["estado"] = "Planificado"
+
+
+def _p_reservar(db, ir, usuario=None):
+    if not ir.get("repuesto_id") or ir["cantidad_reservada"] >= ir["cantidad"]:
+        return 0
+    item = _p_fila(db, "parada_items", ir["item_id"])
+    rep = _p_fila(db, "repuestos", ir["repuesto_id"])
+    n = min(ir["cantidad"] - ir["cantidad_reservada"], max((rep.get("stock_actual") or 0) - (rep.get("stock_reservado") or 0), 0))
+    if n <= 0:
+        return 0
+    if item.get("ot_generada_id"):
+        _movimiento_stock(db, ir["repuesto_id"], "Reserva", n, usuario, p_ot_id=item["ot_generada_id"])
+    else:
+        _movimiento_stock(db, ir["repuesto_id"], "Reserva", n, usuario, p_parada_id=item["parada_id"])
+    ir["cantidad_reservada"] += n
+    if ir["cantidad_reservada"] >= ir["cantidad"] and ir["estado_compra"] == "Pendiente":
+        ir["estado_compra"] = "Reservado"
+    return n
+
+
+def _p_liberar(db, ir, usuario=None):
+    if not ir.get("repuesto_id") or ir["cantidad_reservada"] <= 0:
+        return 0
+    item = _p_fila(db, "parada_items", ir["item_id"])
+    ot, par = (item.get("ot_generada_id"), None) if item.get("ot_generada_id") else (None, item["parada_id"])
+    n = min(ir["cantidad_reservada"], _reservado_para(db, ir["repuesto_id"], ot, par))
+    if n > 0:
+        _movimiento_stock(db, ir["repuesto_id"], "Liberación de reserva", n, usuario, p_ot_id=ot, p_parada_id=par)
+    ir["cantidad_reservada"] = 0
+    if ir["estado_compra"] == "Reservado":
+        ir["estado_compra"] = "Pendiente"
+    return n
+
+
+def _p_abierta(db, parada_id):
+    p = _p_fila(db, "paradas", parada_id)
+    if p is None:
+        raise Exception({"message": f"No existe la parada {parada_id}."})
+    if p["estado"] == "Cerrada":
+        raise Exception({"message": f"La parada «{p['nombre']}» ya está cerrada."})
+    return p
+
+
+def _crear_parada(db, p_nombre, p_tipo, p_fecha, p_hora_inicio="06:00", p_duracion_h=None, p_linea_id=None,
+                  p_aclaracion=None, p_notas=None, p_usuario=None):
+    tipo = next((t for t in db.tablas["tipos_parada"] if t["nombre"] == p_tipo), None)
+    if tipo and tipo.get("requiere_aclaracion") and not (p_aclaracion or "").strip():
+        raise Exception({"message": f"Para «{p_tipo}» hay que aclarar el motivo."})
+    p = db.nueva_fila("paradas", {"nombre": p_nombre, "tipo_parada": p_tipo, "aclaracion": p_aclaracion, "linea_id": p_linea_id,
+                                  "fecha": str(p_fecha), "hora_inicio": p_hora_inicio or "06:00", "duracion_h": p_duracion_h,
+                                  "estado": "Planificación", "notas": p_notas, "creado_por": p_usuario,
+                                  "inicio_real": None, "fin_real": None})
+    n = 0
+    for t in db.tablas["plantillas_parada"]:
+        if t.get("activo", True) and t["tipo_parada"] == p_tipo and t.get("linea_id") in (None, p_linea_id):
+            db.nueva_fila("parada_items", {"parada_id": p["id"], "origen_tipo": "manual", "origen_id": None, "bloque": t["bloque"],
+                                           "activo_id": t.get("activo_id") or p_linea_id, "descripcion": t["descripcion"],
+                                           "prioridad": t.get("prioridad", "B"), "duracion_h": t.get("duracion_h"),
+                                           "estado": "Pendiente", "ok": False, "ot_generada_id": None, "costo_gs": 0, "costo_usd": 0,
+                                           "motivo": "Tarea fija de la parada"})
+            n += 1
+    return {"parada_id": p["id"], "tareas_fijas": n}
+
+
+def _diferir_a_parada(db, p_parada_id, p_origen_tipo, p_origen_id, p_descripcion, p_motivo=None, p_activo_id=None,
+                      p_prioridad="B", p_bloque="Planificado", p_duracion_h=None, p_especialidad=None, p_repuestos=None,
+                      p_usuario=None, p_responsable=None, p_requiere_terceros=False, p_tercero_id=None, p_costo_gs=0,
+                      p_costo_usd=0, p_tarjeta_numero=None, p_tarjeta_color=None):
+    if p_parada_id is None:
+        abiertas = sorted([p for p in db.tablas["paradas"] if p["estado"] in ("Planificación", "Confirmada")],
+                          key=lambda p: p["fecha"])
+        if not abiertas:
+            raise Exception({"message": "No hay ninguna parada abierta: creá una primero."})
+        p_parada_id = abiertas[0]["id"]
+    p = _p_abierta(db, p_parada_id)
+    if p_origen_tipo in ("aviso", "ot", "preventivo") and any(
+            i["origen_tipo"] == p_origen_tipo and i["origen_id"] == p_origen_id
+            and i["estado"] in ("Pendiente", "Planificado", "Repuestos OK") for i in db.tablas["parada_items"]):
+        raise Exception({"message": "Eso ya está diferido a una parada."})
+    activo = p_activo_id
+    if p_origen_tipo == "ot":
+        ot = _p_fila(db, "ots", p_origen_id)
+        activo = activo or ot.get("maquina_id")
+        ot.update({"etapa": "diferida", "estado": "Diferida a parada", "esperando_a": p["nombre"], "fecha_prometida": None})
+        db.nueva_fila("ot_eventos", {"ot_id": ot["id"], "tipo": "etapa", "texto": f"Pasó a «Diferida a parada» · {p['nombre']}",
+                                     "usuario": p_usuario, "etapa": "diferida"})
+    elif p_origen_tipo == "aviso":
+        av = _p_fila(db, "solicitudes_falla", p_origen_id)
+        activo = activo or av.get("equipo_id")
+        av["estado"] = "Diferido a parada"
+    elif p_origen_tipo == "preventivo":
+        paso = _p_fila(db, "ot_pasos", p_origen_id)
+        activo = activo or paso.get("activo_id")
+    item = db.nueva_fila("parada_items", {
+        "parada_id": p["id"], "origen_tipo": p_origen_tipo, "origen_id": p_origen_id, "bloque": p_bloque or "Planificado",
+        "activo_id": activo or p.get("linea_id"), "descripcion": p_descripcion, "motivo": p_motivo, "prioridad": p_prioridad or "B",
+        "duracion_h": p_duracion_h, "especialidad": p_especialidad, "responsable": p_responsable, "ok": False,
+        "requiere_terceros": bool(p_requiere_terceros), "tercero_id": p_tercero_id, "costo_gs": p_costo_gs or 0,
+        "costo_usd": p_costo_usd or 0, "tarjeta_numero": p_tarjeta_numero, "tarjeta_color": p_tarjeta_color,
+        "estado": "Pendiente", "ot_generada_id": None, "movido_a_item_id": None, "creado_por": p_usuario})
+    reservados = 0
+    for r in p_repuestos or []:
+        ir = db.nueva_fila("parada_item_repuestos", {"item_id": item["id"], "repuesto_id": r.get("repuesto_id"),
+                                                     "texto": r.get("texto"), "cantidad": int(r.get("cantidad") or 1),
+                                                     "cantidad_reservada": 0, "estado_compra": "Pendiente",
+                                                     "solicitud_compra_id": None})
+        reservados += _p_reservar(db, ir, p_usuario)
+    _p_estado_item(db, item["id"])
+    faltan = sum(max(r["cantidad"] - r["cantidad_reservada"], 0) for r in db.tablas["parada_item_repuestos"]
+                 if r["item_id"] == item["id"])
+    return {"item_id": item["id"], "parada_id": p["id"], "parada": p["nombre"], "reservados": reservados, "faltan": faltan}
+
+
+def _parada_item_repuesto(db, p_item_id, p_repuesto_id, p_texto, p_cantidad, p_usuario=None):
+    item = _p_fila(db, "parada_items", p_item_id)
+    _p_abierta(db, item["parada_id"])
+    ir = db.nueva_fila("parada_item_repuestos", {"item_id": p_item_id, "repuesto_id": p_repuesto_id, "texto": p_texto,
+                                                 "cantidad": p_cantidad, "cantidad_reservada": 0, "estado_compra": "Pendiente",
+                                                 "solicitud_compra_id": None})
+    n = _p_reservar(db, ir, p_usuario)
+    _p_estado_item(db, p_item_id)
+    return {"id": ir["id"], "reservados": n, "faltan": p_cantidad - n}
+
+
+def _parada_quitar_repuesto(db, p_item_rep_id, p_usuario=None):
+    ir = _p_fila(db, "parada_item_repuestos", p_item_rep_id)
+    n = _p_liberar(db, ir, p_usuario)
+    db.tablas["parada_item_repuestos"].remove(ir)
+    _p_estado_item(db, ir["item_id"])
+    return n
+
+
+def _parada_reservar(db, p_parada_id, p_usuario=None):
+    _p_abierta(db, p_parada_id)
+    total = 0
+    for i in [i for i in db.tablas["parada_items"] if i["parada_id"] == p_parada_id]:
+        for ir in [r for r in db.tablas["parada_item_repuestos"] if r["item_id"] == i["id"]]:
+            total += _p_reservar(db, ir, p_usuario)
+        _p_estado_item(db, i["id"])
+    return total
+
+
+def _parada_cancelar_item(db, p_item_id, p_usuario=None, p_motivo=None):
+    item = _p_fila(db, "parada_items", p_item_id)
+    for ir in [r for r in db.tablas["parada_item_repuestos"] if r["item_id"] == p_item_id]:
+        _p_liberar(db, ir, p_usuario)
+    item.update({"estado": "Cancelado", "ok": False})
+    if item["origen_tipo"] == "ot" and not item.get("ot_generada_id"):
+        ot = _p_fila(db, "ots", item["origen_id"])
+        if ot and ot.get("etapa") == "diferida":
+            ot.update({"etapa": "nueva", "estado": "Pendiente", "esperando_a": None})
+    elif item["origen_tipo"] == "aviso":
+        av = _p_fila(db, "solicitudes_falla", item["origen_id"])
+        if av and av.get("estado") == "Diferido a parada":
+            av["estado"] = "Pendiente"
+
+
+def _parada_generar_ots(db, p_parada_id, p_usuario=None):
+    p = _p_abierta(db, p_parada_id)
+    n = 0
+    for i in [i for i in db.tablas["parada_items"] if i["parada_id"] == p["id"] and i["bloque"] == "Planificado"
+              and not i.get("ot_generada_id") and i["estado"] in ("Pendiente", "Planificado", "Repuestos OK")]:
+        if i["origen_tipo"] == "ot" and (_p_fila(db, "ots", i["origen_id"]) or {}).get("estado") != "Completada":
+            ot = _p_fila(db, "ots", i["origen_id"])
+            ot.update({"etapa": "programada", "estado": "Pendiente", "esperando_a": None, "fecha_prometida": p["fecha"]})
+        else:
+            if not i.get("activo_id"):
+                continue
+            ot = db.nueva_fila("ots", {"codigo": _siguiente_codigo_ot(db), "maquina_id": i["activo_id"],
+                                       "tipo_mantenimiento": "Correctivo", "descripcion": f"[Parada {p['nombre']}] {i['descripcion']}",
+                                       "estado": "Pendiente", "etapa": "programada", "origen": "parada",
+                                       "prioridad": {"A": "Alta", "C": "Baja"}.get(i["prioridad"], "Media"),
+                                       "fecha_inicio": datetime.now(timezone.utc).isoformat(), "fecha_prometida": p["fecha"]})
+            if i["origen_tipo"] == "aviso":
+                _p_fila(db, "solicitudes_falla", i["origen_id"]).update({"estado": "Convertido a OT", "ot_id": ot["id"]})
+        for ir in [r for r in db.tablas["parada_item_repuestos"] if r["item_id"] == i["id"] and r.get("repuesto_id")
+                   and r["cantidad_reservada"] > 0]:
+            v = min(ir["cantidad_reservada"], _reservado_para(db, ir["repuesto_id"], None, p["id"]))
+            if v > 0:
+                _movimiento_stock(db, ir["repuesto_id"], "Liberación de reserva", v, p_usuario, p_parada_id=p["id"])
+                _movimiento_stock(db, ir["repuesto_id"], "Reserva", v, p_usuario, p_ot_id=ot["id"])
+            ir["cantidad_reservada"] = v
+        i["ot_generada_id"] = ot["id"]
+        if i["estado"] == "Pendiente":
+            i["estado"] = "Planificado"
+        n += 1
+    return n
+
+
+def _parada_iniciar(db, p_parada_id, p_usuario=None, p_inicio=None):
+    p = _p_abierta(db, p_parada_id)
+    p.update({"estado": "En curso", "inicio_real": p_inicio or datetime.now(timezone.utc).isoformat()})
+    return {"ots_generadas": _parada_generar_ots(db, p_parada_id, p_usuario)}
+
+
+def _parada_mover_pendientes(db, p_origen_id, p_destino_id, p_usuario=None, p_items=None):
+    po = _p_fila(db, "paradas", p_origen_id)
+    pd = _p_abierta(db, p_destino_id)
+    n = 0
+    for i in [i for i in db.tablas["parada_items"] if i["parada_id"] == po["id"] and not i.get("movido_a_item_id")
+              and (i["estado"] == "No realizado" or (po["estado"] != "Cerrada" and i["estado"] in ("Pendiente", "Planificado", "Repuestos OK")))
+              and (not p_items or i["id"] in p_items)]:
+        for ir in [r for r in db.tablas["parada_item_repuestos"] if r["item_id"] == i["id"]]:
+            _p_liberar(db, ir, p_usuario)
+        tipo, oid = i["origen_tipo"], i["origen_id"]
+        if i.get("ot_generada_id") and (_p_fila(db, "ots", i["ot_generada_id"]) or {}).get("estado") != "Completada":
+            tipo, oid = "ot", i["ot_generada_id"]
+        i["estado"] = "No realizado"
+        nuevo = db.nueva_fila("parada_items", {**{k: v for k, v in i.items() if k not in ("id", "parada_id")},
+                                               "parada_id": pd["id"], "origen_tipo": tipo, "origen_id": oid, "estado": "Pendiente",
+                                               "ok": False, "ot_generada_id": None, "movido_a_item_id": None,
+                                               "item_anterior_id": i["id"]})
+        i["movido_a_item_id"] = nuevo["id"]
+        if tipo == "ot":
+            _p_fila(db, "ots", oid).update({"etapa": "diferida", "estado": "Diferida a parada", "esperando_a": pd["nombre"]})
+        for ir in [r for r in db.tablas["parada_item_repuestos"] if r["item_id"] == i["id"]]:
+            nir = db.nueva_fila("parada_item_repuestos", {**{k: v for k, v in ir.items() if k not in ("id", "item_id")},
+                                                          "item_id": nuevo["id"], "cantidad_reservada": 0})
+            _p_reservar(db, nir, p_usuario)
+        _p_estado_item(db, nuevo["id"])
+        n += 1
+    return n
+
+
+def _parada_cerrar(db, p_parada_id, p_usuario=None, p_fin=None, p_mover_a=None):
+    p = _p_abierta(db, p_parada_id)
+    for i in [i for i in db.tablas["parada_items"] if i["parada_id"] == p["id"]]:
+        ot = _p_fila(db, "ots", i.get("ot_generada_id")) if i.get("ot_generada_id") else None
+        if ot and ot.get("estado") == "Completada" and i["estado"] not in ("Cancelado", "Realizado"):
+            i["estado"] = "Realizado"
+        if i["estado"] in ("Pendiente", "Planificado", "Repuestos OK"):
+            i["estado"] = "No realizado"
+        _p_ok_estado(i)
+    p.update({"estado": "Cerrada", "fin_real": p_fin or datetime.now(timezone.utc).isoformat()})
+    p["inicio_real"] = p.get("inicio_real") or p["fin_real"]
+    movidos = _parada_mover_pendientes(db, p["id"], p_mover_a, p_usuario) if p_mover_a else 0
+    if not p_mover_a:
+        for i in [i for i in db.tablas["parada_items"] if i["parada_id"] == p["id"] and i["estado"] == "No realizado"
+                  and not i.get("ot_generada_id")]:
+            for ir in [r for r in db.tablas["parada_item_repuestos"] if r["item_id"] == i["id"]]:
+                _p_liberar(db, ir, p_usuario)
+    de = [i for i in db.tablas["parada_items"] if i["parada_id"] == p["id"]]
+    return {"realizados": len([i for i in de if i["estado"] == "Realizado"]),
+            "no_realizados": len([i for i in de if i["estado"] == "No realizado"]), "movidos": movidos}
+
+
+RPCS_PARADAS = {"rpc_crear_parada": _crear_parada, "rpc_diferir_a_parada": _diferir_a_parada,
+                "rpc_parada_item_repuesto": _parada_item_repuesto, "rpc_parada_quitar_repuesto": _parada_quitar_repuesto,
+                "rpc_parada_reservar": _parada_reservar, "rpc_parada_cancelar_item": _parada_cancelar_item,
+                "rpc_parada_generar_ots": _parada_generar_ots, "rpc_parada_iniciar": _parada_iniciar,
+                "rpc_parada_mover_pendientes": _parada_mover_pendientes, "rpc_parada_cerrar": _parada_cerrar}
+
+
 class FakeSupabase:
     DEFECTOS = {
         "ots": {"responsable": "yo", "maquina_parada": False},
@@ -383,7 +656,8 @@ class FakeSupabase:
                      "planillas_guardar_turno": _guardar_turno, "planillas_publicar_planificacion": _publicar,
                      "planillas_registrar_carga": _registrar,
                      "rpc_crear_nodo": _crear_nodo, "rpc_movimiento_stock": _movimiento_stock, "rpc_ajuste_stock": _ajuste_stock,
-                     "rpc_repuestos_parecidos": _parecidos, "rpc_mover_nodo": _mover_nodo, "rpc_baja_nodo": _baja_nodo}
+                     "rpc_repuestos_parecidos": _parecidos, "rpc_mover_nodo": _mover_nodo, "rpc_baja_nodo": _baja_nodo,
+                     **RPCS_PARADAS}
 
     def nueva_fila(self, tabla, datos):
         ahora = datetime.now(timezone.utc).isoformat()

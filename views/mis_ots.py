@@ -18,6 +18,7 @@ from database.conection import (
     get_ots_cached, get_repuestos_cached, tomar_ot_backlog_seguro, get_ot_repuestos,
 )
 from database import ots_servicio as S
+from database import ot_etapas as E
 from views import ui
 
 ORDEN_ESTADO = {"En Ejecucion": 0, "Pendiente": 1, "Bloqueada": 2}
@@ -170,9 +171,9 @@ def render_mis_ots(usuario):
     mapa_maq = {m["id"]: m for m in st.session_state.get("maquinas", [])}
     repuestos = get_repuestos_cached()
     todas = get_ots_cached()
-    mias = sorted([o for o in todas if o.get("tecnico_id") == tecnico_id and o.get("estado") != "Completada"],
+    mias = sorted([o for o in todas if o.get("tecnico_id") == tecnico_id and E.en_curso(o)],
                   key=lambda o: (not S.es_parada(o), ORDEN_ESTADO.get(o.get("estado"), 9), o.get("id") or 0))
-    libres = sorted([o for o in todas if o.get("tecnico_id") is None and o.get("estado") != "Completada"],
+    libres = sorted([o for o in todas if o.get("tecnico_id") is None and E.en_curso(o)],
                     key=lambda o: (not S.es_parada(o), o.get("id") or 0))
     hechas = sorted([o for o in todas if o.get("tecnico_id") == tecnico_id and o.get("estado") == "Completada"],
                     key=lambda o: str(o.get("fecha_fin") or ""), reverse=True)

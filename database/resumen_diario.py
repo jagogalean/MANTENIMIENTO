@@ -66,7 +66,7 @@ def armar_resumen(datos, ahora, url_app=None):
     hoy = ahora.date()
     maquinas = {m["id"]: m for m in datos.get("maquinas", [])}
     ots = datos.get("ots", [])
-    abiertas = [o for o in ots if E.esta_abierta(o)]
+    abiertas = [o for o in ots if E.en_curso(o)]          # las diferidas a una parada esperan la parada
 
     def maq(o):
         return maquinas.get(o.get("maquina_id"), {}).get("nombre") or "Máquina"

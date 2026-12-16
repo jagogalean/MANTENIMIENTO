@@ -20,7 +20,7 @@ from database import stock as K
 from views.ot_expediente import render_expediente, calcular_costo_ot, nombre_tercero  # noqa: F401 (compatibilidad)
 
 ESTADOS_OT = S.ESTADOS_OT  # se mantiene el nombre por compatibilidad
-FILTROS = ["Abiertas", "Esperando a otros", "Máquina parada", "Cerradas"]
+FILTROS = ["Abiertas", "Esperando a otros", "Máquina parada", "Diferidas a parada", "Cerradas"]
 POR_PAGINA = 25
 
 
@@ -204,17 +204,21 @@ def render_ots(usuario, mostrar_titulo=True):
     if not lectura and c_nueva.button("+ Nueva OT", type="primary", use_container_width=True):
         dialogo_nueva_ot(usuario)
 
-    abiertas = [o for o in todas if E.esta_abierta(o)]
+    abiertas = [o for o in todas if E.en_curso(o)]
+    diferidas = [o for o in todas if E.esta_diferida(o)]
     conteo = {
         "Abiertas": len(abiertas),
+        "Diferidas a parada": len(diferidas),
         "Esperando a otros": len([o for o in abiertas if E.etapa_de(o) in E.DE_ESPERA]),
         "Máquina parada": len([o for o in abiertas if S.es_parada(o)]),
-        "Cerradas": len(todas) - len(abiertas),
+        "Cerradas": len([o for o in todas if not E.esta_abierta(o)]),
     }
     filtro = st.pills("Mostrar", FILTROS, default="Abiertas", key="ots_filtro", label_visibility="collapsed",
                       format_func=lambda f: f"{f} ({conteo[f]})") or "Abiertas"
     if filtro == "Cerradas":
         lista = sorted([o for o in todas if not E.esta_abierta(o)], key=lambda o: str(o.get("fecha_fin") or ""), reverse=True)
+    elif filtro == "Diferidas a parada":
+        lista = sorted(diferidas, key=lambda o: str(o.get("esperando_a") or ""))
     else:
         lista = abiertas
         if filtro == "Esperando a otros":

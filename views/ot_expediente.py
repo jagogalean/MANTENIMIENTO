@@ -251,6 +251,9 @@ def _acciones(ot, usuario, maquina):
     etapa = E.etapa_de(ot)
     oid = ot["id"]
     es_admin = usuario.get("rol") == "admin"
+    if etapa == "diferida":
+        _acciones_diferida(ot, usuario)
+        return
     col = st.columns(3)
 
     if etapa in ("nueva", "diagnostico"):
@@ -347,14 +350,54 @@ def _acciones(ot, usuario, maquina):
                                            texto_confirmar="Sí, reabrir"):
             _resultado(S.mover_etapa(ot, "en_reparacion", usuario, nota="Reabierta."))
 
+    if etapa in DIFERIBLES and st.button("Diferir a parada", key=f"acc_diferir_{oid}", type="tertiary",
+                                         icon=":material/event_busy:",
+                                         help="No se puede hacer con la máquina andando: pasa al backlog de una parada "
+                                              "programada y reserva los repuestos."):
+        from views.paradas import dialogo_diferir
+        dialogo_diferir("ot", oid, S.descripcion_sin_marca(ot), ot.get("maquina_id"), usuario)
+
+
+DIFERIBLES = ("nueva", "diagnostico", "cotizando", "esperando_repuesto", "programada", "en_reparacion")
+
+
+def _acciones_diferida(ot, usuario):
+    """La OT espera una parada programada: se hace en la parada (o se saca de ella)."""
+    oid = ot["id"]
+    st.info(f"Diferida a la parada **{ui.texto_md(ot.get('esperando_a') or '—')}** desde el "
+            f"{ui.fecha_corta(ot.get('etapa_desde'))}. Se trabaja desde **Trabajo → Paradas programadas**; "
+            "al empezar la parada vuelve sola a «Programada».", icon=":material/event_busy:")
+    c1, c2 = st.columns(2)
+    with c1:
+        sacar = ui.boton_confirmar("Sacar de la parada", f"acc_sacar_{oid}",
+                                   "La OT vuelve a «Nueva» y se libera lo que estaba reservado para la parada. ¿Confirmás?",
+                                   texto_confirmar="Sí, sacar", use_container_width=True)
+    if sacar:
+        from database import paradas_db as PD
+        from views.paradas import item_activo_de
+        item = item_activo_de("ot", oid)
+        try:
+            if item:
+                PD.cancelar_item(item["id"], S._nombre_usuario(usuario), "Se sacó desde la OT")
+            else:                                   # sin trabajo de parada vivo: solo se devuelve la OT
+                S.update_ot(oid, {"etapa": "nueva", "estado": "Pendiente", "esperando_a": None,
+                                  "etapa_desde": ui.ahora().isoformat()})
+                S.refrescar_ots()
+        except Exception as e:
+            ui.error_amigable("No se pudo sacar la OT de la parada.", e)
+            return
+        _flash("La OT volvió a «Nueva».")
+
 
 def _cambio_manual(ot, usuario):
     """Para los casos que no siguen el camino típico: mover a cualquier etapa o corregir la espera."""
     oid = ot["id"]
+    actual = E.etapa_de(ot)
+    if actual not in E.MANUALES:                # diferida: se maneja desde la parada
+        return
     with st.expander("Mover a otra etapa o corregir a quién se espera"):
         c1, c2, c3 = st.columns([1.4, 1.4, 1])
-        actual = E.etapa_de(ot)
-        etapa = c1.selectbox("Etapa", E.CLAVES, index=E.CLAVES.index(actual), format_func=E.NOMBRE.get,
+        etapa = c1.selectbox("Etapa", E.MANUALES, index=E.MANUALES.index(actual), format_func=E.NOMBRE.get,
                              key=f"man_etapa_{oid}")
         espera = c2.text_input("Esperando a", value=ot.get("esperando_a") or "", key=f"man_espera_{oid}")
         fecha = c3.date_input("Fecha prometida", value=ui.a_fecha(ot.get("fecha_prometida")), format="DD/MM/YYYY",
@@ -830,9 +873,19 @@ def _tab_pasos(ot, usuario, lectura=False):
     for p in negativos:
         nombre = arbol.etiqueta(p.get("activo_id")) if p.get("activo_id") in arbol.nodos else ""
         texto = f"{A.texto_codigo(p['codigo_respuesta'], textos.get(p['codigo_respuesta'], ''))} · {p.get('descripcion')}"
-        c1, c2 = st.columns([3, 1.3], vertical_alignment="center")
+        c1, c2, c3 = st.columns([3, 1.3, 1.3], vertical_alignment="center")
         c1.markdown(f":red[{ui.texto_md(texto)}]" + (f"  \n:gray[{ui.texto_md(nombre)}]" if nombre else ""))
         correctiva = por_id.get(p.get("ot_correctiva_id"))
+        diferido = None if p.get("ot_correctiva_id") else _paso_diferido(p.get("id"))
+        if diferido:
+            c2.caption("Diferido a parada")
+            continue
+        if not lectura and not p.get("ot_correctiva_id") and c3.button(
+                "Diferir a parada", key=f"paso_dif_{p.get('id')}", use_container_width=True):
+            from views.paradas import dialogo_diferir
+            dialogo_diferir("preventivo", p.get("id"), f"{p.get('descripcion')}"
+                            + (f". {p['observacion']}" if p.get("observacion") else ""),
+                            p.get("activo_id") or ot.get("maquina_id"), usuario)
         if p.get("ot_correctiva_id"):
             c2.caption(f"Correctiva: {correctiva.get('codigo') if correctiva else 'creada'}")
         elif not lectura and c2.button("Crear OT correctiva", key=f"paso_corr_{p.get('id')}", use_container_width=True):
@@ -851,6 +904,14 @@ def _tab_pasos(ot, usuario, lectura=False):
                 ui.error_amigable("No se pudo crear la OT correctiva.", e)
                 return
             _flash(f"OT correctiva {codigo} creada.")
+
+
+def _paso_diferido(paso_id):
+    try:
+        from views.paradas import item_activo_de
+        return item_activo_de("preventivo", paso_id)
+    except Exception:
+        return None
 
 
 # ------------------------------------------------------------------
