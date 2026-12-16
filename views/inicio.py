@@ -176,7 +176,7 @@ def render_inicio(usuario, paginas, avisos_pendientes=None):
     if mensaje:
         st.toast(mensaje, icon=":material/check_circle:")
 
-    abiertas = [o for o in ots if o.get("estado") != "Completada"]
+    abiertas = [o for o in ots if E.en_curso(o)]          # las diferidas a una parada no cuentan como pendientes
     hay_tecnicos = bool(st.session_state.get("tecnicos"))
 
     # --- 1. Máquinas paradas ---------------------------------------------------

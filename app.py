@@ -226,7 +226,7 @@ preventivos_proximos = len([p for p in st.session_state.planes
 # Sin técnicos cargados (el coordinador trabaja solo) no existe el «backlog sin asignar».
 _hay_tecnicos = bool(st.session_state.tecnicos)
 backlog_sin_asignar = len([o for o in st.session_state.ots
-                           if o.get("tecnico_id") is None and o.get("estado") != "Completada"]) if _hay_tecnicos else 0
+                           if o.get("tecnico_id") is None and E.en_curso(o)]) if _hay_tecnicos else 0
 _hoy = ui.hoy()
 ots_urgentes = len([o for o in st.session_state.ots
                     if E.esta_abierta(o) and (o.get("maquina_parada") or E.promesa_vencida(o, _hoy))])
@@ -245,7 +245,7 @@ mis_ots_pendientes = 0
 if "tecnico" in roles and usuario.get("tecnico_id"):
     mis_ots_pendientes = len([o for o in st.session_state.ots
                               if o.get("tecnico_id") == usuario.get("tecnico_id")
-                              and o.get("estado") != "Completada"]) + backlog_sin_asignar
+                              and E.en_curso(o)]) + backlog_sin_asignar
 
 
 # ============================================================
@@ -300,6 +300,16 @@ def pagina_maquinas():
 def pagina_arbol():
     from views.arbol import render_arbol
     render_arbol(usuario)
+
+
+def pagina_paradas():
+    from views.paradas import render_paradas
+    render_paradas(usuario)
+
+
+def pagina_parada_campo():
+    from views.paradas import render_parada_campo
+    render_parada_campo(usuario)
 
 
 def pagina_repuestos_consulta():
@@ -372,6 +382,7 @@ p_ots = P(pagina_ots, ui.con_contador("Órdenes de trabajo", ots_urgentes + back
           ":material/build:", "ordenes")
 p_preventivo = P(pagina_preventivo, ui.con_contador("Preventivo", preventivos_proximos), ":material/event_repeat:", "preventivo")
 p_rutinas = P(pagina_rutinas, "Rutinas del operador", ":material/fact_check:", "rutinas")
+p_paradas = P(pagina_paradas, "Paradas programadas", ":material/event_busy:", "paradas")
 p_maquinas = P(pagina_maquinas, "Máquinas", ":material/precision_manufacturing:", "maquinas")
 p_arbol = P(pagina_arbol, "Árbol de activos", ":material/account_tree:", "arbol")
 p_fallas = P(render_fallas, ui.con_contador("Fallas y RCA", fallas_abiertas), ":material/troubleshoot:", "fallas")
@@ -393,7 +404,7 @@ p_usuarios = P(render_usuarios, "Usuarios", ":material/manage_accounts:", "usuar
 if rol == "admin":
     paginas = {
         "": [p_inicio],
-        "Trabajo": [p_ots, p_preventivo, p_rutinas],
+        "Trabajo": [p_ots, p_preventivo, p_paradas, p_rutinas],
         "Activos": [p_maquinas, p_arbol, p_fallas, p_recepcion],
         "Almacén y compras": [p_repuestos, p_compras, p_comparativo, p_terceros],
         "Gestión": [p_presupuesto, p_reportes, p_productividad, p_produccion, p_asistencia],
@@ -402,7 +413,7 @@ if rol == "admin":
 elif rol == "gerente" and len(roles) == 1:
     paginas = {
         "": [p_inicio],
-        "Mantenimiento": [p_ots, p_maquinas, p_arbol],
+        "Mantenimiento": [p_ots, p_paradas, p_maquinas, p_arbol],
         "Gestión": [p_presupuesto, p_reportes, p_productividad, p_produccion],
         "Trabajo": [p_rutinas],
     }
@@ -430,6 +441,7 @@ def paginas_de(r, principal):
         lista = [(pagina_mis_ots, ui.con_contador("Mis OTs", mis_ots_pendientes), ":material/assignment_ind:", "mis-ots"),
                  (render_checklists, "Recepción y entrega", ":material/swap_horiz:", "recepcion"),
                  (pagina_repuestos_consulta, "Repuestos", ":material/inventory_2:", "repuestos-consulta"),
+                 (pagina_parada_campo, "Parada", ":material/event_busy:", "parada"),
                  (pagina_agenda_tecnico, "Agenda del día", ":material/today:", "agenda")]
     elif r == "operador":
         lista = [(pagina_reportar_falla, "Reportar falla", ":material/campaign:", "reportar")]
@@ -465,7 +477,7 @@ if paginas is None:
         # varios roles: una sección del menú por rol, sin pantallas repetidas
         paginas = {}
         if "gerente" in roles:
-            paginas.update({"": [p_inicio], "Mantenimiento": [p_ots, p_maquinas, p_arbol],
+            paginas.update({"": [p_inicio], "Mantenimiento": [p_ots, p_paradas, p_maquinas, p_arbol],
                             "Gestión": [p_presupuesto, p_reportes, p_productividad, p_produccion], "Trabajo": [p_rutinas]})
         vistas = {p.url_path for grupo in paginas.values() for p in grupo}
         for i, r in enumerate(otros):

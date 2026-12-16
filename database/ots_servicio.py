@@ -37,9 +37,9 @@ from database import ot_etapas as E
 log = logging.getLogger("cmms")
 BUCKET = "ots"
 
-ESTADOS_OT = ["Pendiente", "En Ejecucion", "Bloqueada", "Completada"]
+ESTADOS_OT = ["Pendiente", "En Ejecucion", "Bloqueada", "Completada", "Diferida a parada"]
 NOMBRE_ESTADO = {"Pendiente": "Pendiente", "En Ejecucion": "En ejecución", "Bloqueada": "Bloqueada",
-                 "Completada": "Completada"}
+                 "Completada": "Completada", "Diferida a parada": "Diferida a parada"}
 TIPOS_OT = ["Correctivo", "Preventivo", "Predictivo"]
 MARCA_PARADA = "[MÁQUINA PARADA]"
 
@@ -183,6 +183,8 @@ def validar_cambio_estado(ot, nuevo_estado, motivo_bloqueo=None, forzar=False):
     """Devuelve un mensaje de error en lenguaje llano, o None si el cambio es válido."""
     if nuevo_estado not in ESTADOS_OT:
         return "Estado no válido."
+    if nuevo_estado == "Diferida a parada" and ot.get("estado") != nuevo_estado:
+        return "Para mandar una OT a una parada usá «Diferir a parada» (elige la parada y reserva los repuestos)."
     if nuevo_estado == "Bloqueada" and not (motivo_bloqueo or "").strip():
         return "Escribí el motivo del bloqueo (por ejemplo: falta un repuesto)."
     if nuevo_estado in ("En Ejecucion", "Completada") and falta_permiso(ot) and not forzar:
@@ -208,7 +210,8 @@ def cambiar_estado(ot, nuevo_estado, motivo_bloqueo=None, extra=None, forzar=Fal
         patch["descripcion"] = f"{ot.get('descripcion') or ''}\n{nota}".strip()
     if nuevo_estado != ot.get("estado"):         # la etapa acompaña al estado (pantallas clásicas: Mis OTs)
         patch.setdefault("etapa", {"Pendiente": "nueva", "En Ejecucion": "en_reparacion",
-                                   "Bloqueada": "esperando_repuesto", "Completada": "cerrada"}[nuevo_estado])
+                                   "Bloqueada": "esperando_repuesto", "Completada": "cerrada",
+                                   "Diferida a parada": "diferida"}[nuevo_estado])
         patch.setdefault("etapa_desde", ahora.isoformat())
         if recien_completada:
             patch.update({k: v for k, v in E.patch_parada(ot, False, ahora).items() if k not in patch})

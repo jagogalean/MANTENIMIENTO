@@ -90,6 +90,11 @@ def render_solicitudes_falla(mostrar_titulo=True):
                     else:
                         st.toast(f"Se creó {codigo} en el backlog compartido.", icon=":material/check_circle:")
                         st.rerun()
+                if st.button("Diferir a parada", key=f"diferir_{sid}", use_container_width=True,
+                             icon=":material/event_busy:",
+                             help="No se puede reparar con la máquina andando: va al backlog de una parada programada."):
+                    from views.paradas import dialogo_diferir
+                    dialogo_diferir("aviso", sid, texto, s.get("equipo_id"), st.session_state.get("usuario_actual") or {})
                 if ui.boton_confirmar("Descartar", f"descartar_{sid}",
                                       "¿Descartar este aviso? No se crea ninguna OT.", texto_confirmar="Sí, descartar",
                                       use_container_width=True):

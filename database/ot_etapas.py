@@ -27,6 +27,8 @@ ETAPAS = [
     ("en_prueba", "En prueba", "En Ejecucion", "blue", None),
     ("por_facturar", "Por facturar", "Completada", "violet", "proveedor"),
     ("cerrada", "Cerrada", "Completada", "green", None),
+    # no se puede hacer con la máquina andando: espera una parada programada (Fase 2). No cuenta como atrasada.
+    ("diferida", "Diferida a parada", "Diferida a parada", "violet", None),
 ]
 CLAVES = [e[0] for e in ETAPAS]
 NOMBRE = {e[0]: e[1] for e in ETAPAS}
@@ -34,6 +36,7 @@ ESTADO_DE = {e[0]: e[2] for e in ETAPAS}
 COLOR = {e[0]: e[3] for e in ETAPAS}
 ESPERA_DEFECTO = {e[0]: e[4] for e in ETAPAS}
 ABIERTAS = [c for c in CLAVES if c != "cerrada"]
+MANUALES = [c for c in CLAVES if c != "diferida"]      # «Diferida» solo se pone desde «Diferir a parada»
 DE_ESPERA = ("cotizando", "por_aprobar", "esperando_repuesto", "programada", "por_facturar")
 
 RESPONSABLES = {"yo": "Yo", "tercero": "Tercero", "tecnico": "Técnico"}
@@ -47,12 +50,21 @@ def etapa_de(ot):
     etapa = ot.get("etapa")
     if etapa in NOMBRE:
         return etapa
-    return {"Completada": "cerrada", "En Ejecucion": "en_reparacion", "Bloqueada": "esperando_repuesto"}.get(
-        ot.get("estado"), "nueva")
+    return {"Completada": "cerrada", "En Ejecucion": "en_reparacion", "Bloqueada": "esperando_repuesto",
+            "Diferida a parada": "diferida"}.get(ot.get("estado"), "nueva")
 
 
 def esta_abierta(ot):
     return etapa_de(ot) != "cerrada"
+
+
+def esta_diferida(ot):
+    return etapa_de(ot) == "diferida"
+
+
+def en_curso(ot):
+    """Abierta y no diferida a una parada: lo que cuenta para atrasos, backlog e indicadores."""
+    return esta_abierta(ot) and not esta_diferida(ot)
 
 
 def _dt(valor):
@@ -82,7 +94,7 @@ def dias_en_etapa(ot, ahora):
 
 def promesa_vencida(ot, hoy):
     f = _dt(ot.get("fecha_prometida"))
-    return bool(f) and f.date() < hoy and esta_abierta(ot)
+    return bool(f) and f.date() < hoy and en_curso(ot)
 
 
 def es_parada(ot):

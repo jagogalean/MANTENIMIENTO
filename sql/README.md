@@ -34,9 +34,10 @@ Para guardarlas acá (una sola vez):
 | `08_arbol_activos.sql` | Árbol de activos sobre `maquinas` (sin tabla nueva): `parent_id`, `codigo_jerarquico` (001 / 001A / 001A01 / 001A01a…), `nivel`, `tipo_nodo`, `orden`, `activo`; RPC `rpc_crear_nodo`, `rpc_mover_nodo` (con `historial_codigos_activos`) y `rpc_baja_nodo` (baja lógica, no se borra); vista `v_arbol_activos`, `fn_descendientes`; tareas preventivas por nodo en `plan_actividades`; `codigos_respuesta` y `ot_pasos` | Sí, 16/12/2026 |
 | `08b_arbol_inicial_planta.sql` | Árbol inicial confirmado por Javier: R9 (001) con Planta baja, Piso 1, Piso 2, Piso 3 y Bobinadora, cada parte R9-* debajo de su piso; periféricos agrupados en 002 Aire comprimido, 003 Energía eléctrica, 004 Climatización, 005 Montacargas, 006 Cortadoras de conos | Sí, 16/12/2026 |
 | `09_stock.sql` | Fase 1B: movimientos de stock (Entrada, Salida, Devolución, Ajuste, Reserva, Liberación) por funciones atómicas; el stock ya no se edita a mano; físico / reservado / disponible; salida siempre a una OT o a un destino; `activo_repuestos` (repuestos por nodo); `lead_time_dias`, `critico`, `deposito`; búsqueda de parecidos con pg_trgm; el stock actual entra como «Inventario físico inicial» | Sí, 16/12/2026 |
+| `10_paradas.sql` | Fase 2: paradas programadas (`tipos_parada`, `paradas`, `parada_items`, `parada_item_repuestos`, `plantillas_parada`); OT en «Diferida a parada» y aviso QR en «Diferido a parada»; funciones atómicas para diferir (reserva lo que hay en stock), generar las OTs en bloque (las reservas pasan a cada OT), cancelar, cerrar y pasar lo no realizado a otra parada; FK de `movimientos_stock.parada_id` | No |
 
-Pruebas del SQL en un Postgres local: `tests/sql/esquema_base.sql`, después `08`, `08b_arbol_inicial_planta.sql`, `09_stock.sql`, `tests/sql/test_08_arbol.sql` y `tests/sql/test_09_stock.sql`
-(tienen que terminar con «PRUEBAS DEL ÁRBOL OK», «PERMISOS OK», «PRUEBAS DE STOCK OK» y «PERMISOS DE STOCK OK»).
+Pruebas del SQL en un Postgres local: `tests/sql/esquema_base.sql`, después `08`, `08b_arbol_inicial_planta.sql`, `09_stock.sql`, `10_paradas.sql`, `tests/sql/test_08_arbol.sql`, `tests/sql/test_09_stock.sql` y `tests/sql/test_10_paradas.sql`
+(tienen que terminar con «PRUEBAS DEL ÁRBOL OK», «PERMISOS OK», «PRUEBAS DE STOCK OK», «PERMISOS DE STOCK OK», «PRUEBAS DE PARADAS OK» y «PERMISOS DE PARADAS OK»).
 
 ## Regla a partir de ahora
 
