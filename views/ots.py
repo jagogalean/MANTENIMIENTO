@@ -41,6 +41,9 @@ def dialogo_nueva_ot(usuario):
     maquina_id = selector_activo("Máquina o componente *", maquinas=maquinas)
     descripcion = st.text_area("¿Qué pasa o qué hay que hacer? *",
                                placeholder="Ej.: ruido en el rodamiento lado operador del enrollador")
+    if maquina_id is not None:
+        from views.cierre_falla import tarjetas_antecedentes
+        tarjetas_antecedentes(descripcion, maquina_id, "nueva_ant")
     c1, c2 = st.columns(2)
     parada = c1.toggle("La máquina está parada")
     prioridad = c2.segmented_control("Prioridad", E.PRIORIDADES, default="Alta" if parada else "Media",

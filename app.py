@@ -307,6 +307,11 @@ def pagina_paradas():
     render_paradas(usuario)
 
 
+def pagina_historial_fallas():
+    from views.historial_fallas import render_historial_fallas
+    render_historial_fallas(usuario)
+
+
 def pagina_parada_campo():
     from views.paradas import render_parada_campo
     render_parada_campo(usuario)
@@ -385,6 +390,7 @@ p_rutinas = P(pagina_rutinas, "Rutinas del operador", ":material/fact_check:", "
 p_paradas = P(pagina_paradas, "Paradas programadas", ":material/event_busy:", "paradas")
 p_maquinas = P(pagina_maquinas, "Máquinas", ":material/precision_manufacturing:", "maquinas")
 p_arbol = P(pagina_arbol, "Árbol de activos", ":material/account_tree:", "arbol")
+p_historial = P(pagina_historial_fallas, "Historial de fallas", ":material/history:", "historial-fallas")
 p_fallas = P(render_fallas, ui.con_contador("Fallas y RCA", fallas_abiertas), ":material/troubleshoot:", "fallas")
 p_recepcion = P(render_checklists, "Recepción y entrega", ":material/swap_horiz:", "recepcion",
                 default=desde_qr_checklist and any(r in ("admin", "tecnico") for r in roles))
@@ -405,7 +411,7 @@ if rol == "admin":
     paginas = {
         "": [p_inicio],
         "Trabajo": [p_ots, p_preventivo, p_paradas, p_rutinas],
-        "Activos": [p_maquinas, p_arbol, p_fallas, p_recepcion],
+        "Activos": [p_maquinas, p_arbol, p_fallas, p_historial, p_recepcion],
         "Almacén y compras": [p_repuestos, p_compras, p_comparativo, p_terceros],
         "Gestión": [p_presupuesto, p_reportes, p_productividad, p_produccion, p_asistencia],
         "Configuración": [p_tecnicos, p_usuarios],
@@ -413,7 +419,7 @@ if rol == "admin":
 elif rol == "gerente" and len(roles) == 1:
     paginas = {
         "": [p_inicio],
-        "Mantenimiento": [p_ots, p_paradas, p_maquinas, p_arbol],
+        "Mantenimiento": [p_ots, p_paradas, p_maquinas, p_arbol, p_historial],
         "Gestión": [p_presupuesto, p_reportes, p_productividad, p_produccion],
         "Trabajo": [p_rutinas],
     }
@@ -442,6 +448,7 @@ def paginas_de(r, principal):
                  (render_checklists, "Recepción y entrega", ":material/swap_horiz:", "recepcion"),
                  (pagina_repuestos_consulta, "Repuestos", ":material/inventory_2:", "repuestos-consulta"),
                  (pagina_parada_campo, "Parada", ":material/event_busy:", "parada"),
+                 (pagina_historial_fallas, "Historial de fallas", ":material/history:", "historial-fallas"),
                  (pagina_agenda_tecnico, "Agenda del día", ":material/today:", "agenda")]
     elif r == "operador":
         lista = [(pagina_reportar_falla, "Reportar falla", ":material/campaign:", "reportar")]
@@ -477,7 +484,7 @@ if paginas is None:
         # varios roles: una sección del menú por rol, sin pantallas repetidas
         paginas = {}
         if "gerente" in roles:
-            paginas.update({"": [p_inicio], "Mantenimiento": [p_ots, p_paradas, p_maquinas, p_arbol],
+            paginas.update({"": [p_inicio], "Mantenimiento": [p_ots, p_paradas, p_maquinas, p_arbol, p_historial],
                             "Gestión": [p_presupuesto, p_reportes, p_productividad, p_produccion], "Trabajo": [p_rutinas]})
         vistas = {p.url_path for grupo in paginas.values() for p in grupo}
         for i, r in enumerate(otros):
@@ -493,6 +500,10 @@ navegacion = st.navigation(paginas)
 # Desde una OT se pidió armar el comparativo formal: se abre precargado.
 if st.session_state.pop("ir_a_comparativo", False) and "cotizaciones" in MAPA_PAGINAS:
     st.switch_page(MAPA_PAGINAS["cotizaciones"])
+
+# Desde el historial se pidió abrir el análisis RCA de una falla.
+if st.session_state.pop("ir_a_fallas", False) and "fallas" in MAPA_PAGINAS:
+    st.switch_page(MAPA_PAGINAS["fallas"])
 
 # Después de crear una OT desde cualquier pantalla, se abre su expediente.
 if st.session_state.pop("ir_a_ots", False) and "ordenes" in MAPA_PAGINAS:

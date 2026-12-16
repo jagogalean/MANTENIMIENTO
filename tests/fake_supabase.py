@@ -675,6 +675,24 @@ def _parada_cerrar(db, p_parada_id, p_usuario=None, p_fin=None, p_mover_a=None):
             "no_realizados": len([i for i in de if i["estado"] == "No realizado"]), "movidos": movidos}
 
 
+def _buscar_fallas_similares(db, p_texto, p_activo_id=None, p_limite=5, p_excluir_ot_id=None, p_umbral=None):
+    """Misma búsqueda que la RPC real, hecha en Python (database/fallas_similares.buscar_local)."""
+    from database import fallas_similares as F
+    config = next((c for c in db.tablas["configuracion_empresa"] if c.get("id") == 1), {})
+    umbral = p_umbral or config.get("umbral_fallas_similares") or F.UMBRAL_INICIAL
+    filas = F.buscar_local(p_texto, p_activo_id, db.tablas["ots"], db.tablas["fallas"], db.tablas["maquinas"],
+                           db.tablas["modos_falla"], p_limite, p_excluir_ot_id, umbral)
+    return [{**f, "fecha": f["fecha"].isoformat() if f.get("fecha") else None} for f in filas]
+
+
+def sembrar_modos(db):
+    from database import fallas_similares as F
+    if not db.tablas["modos_falla"]:
+        for i, nombre in enumerate(F.MODOS_INICIALES):
+            db.nueva_fila("modos_falla", {"nombre": nombre, "orden": (i + 1) * 10, "activo": True})
+    return db.tablas["modos_falla"]
+
+
 RPCS_PARADAS = {"rpc_crear_parada": _crear_parada, "rpc_diferir_a_parada": _diferir_a_parada,
                 "rpc_parada_item_repuesto": _parada_item_repuesto, "rpc_parada_quitar_repuesto": _parada_quitar_repuesto,
                 "rpc_parada_reservar": _parada_reservar, "rpc_parada_cancelar_item": _parada_cancelar_item,
@@ -704,6 +722,7 @@ class FakeSupabase:
                      "planillas_registrar_carga": _registrar,
                      "rpc_crear_nodo": _crear_nodo, "rpc_movimiento_stock": _movimiento_stock, "rpc_ajuste_stock": _ajuste_stock,
                      "rpc_repuestos_parecidos": _parecidos, "rpc_mover_nodo": _mover_nodo, "rpc_baja_nodo": _baja_nodo,
+                     "rpc_buscar_fallas_similares": _buscar_fallas_similares,
                      **RPCS_PARADAS}
 
     def nueva_fila(self, tabla, datos):

@@ -185,11 +185,9 @@ def _elegir_proveedor(key, defecto_id=None, etiqueta="Proveedor"):
 @st.dialog("Terminar el trabajo")
 def _dialogo_cierre(ot, usuario):
     st.caption(f"{ot.get('codigo')} · {S.descripcion_sin_marca(ot)[:80]}")
-    trabajo = st.text_area("¿Qué se hizo? *", placeholder="Ej.: se cambió el rodamiento 6204 lado acople y se lubricó",
-                           value=ot.get("trabajo_realizado") or "")
-    causa = None
-    if (ot.get("tipo_mantenimiento") or "Correctivo") == "Correctivo":
-        causa = st.selectbox("Causa de la falla", E.CAUSAS, index=None, placeholder="Elegí la causa (opcional)")
+    from views.cierre_falla import campos_cierre, faltan
+    from database import fallas_similares as F
+    datos = campos_cierre(ot, f"cierre_{ot.get('id')}")
     tercero = ot.get("responsable") == "tercero"
     horas = None
     if not tercero:
@@ -199,10 +197,21 @@ def _dialogo_cierre(ot, usuario):
     falta_factura = st.toggle("Falta la factura del proveedor", value=tercero,
                               help="La OT queda en «Por facturar» hasta que cargues la factura.")
     if st.button("Guardar y terminar", type="primary", use_container_width=True):
-        if not (trabajo or "").strip():
+        if not (datos.get("trabajo_realizado") or "").strip():
             st.error("Contá brevemente qué se hizo: es lo que vas a buscar dentro de un año.")
             return
-        ok, msg = S.cerrar_trabajo(ot, usuario, trabajo, causa, horas, falta_factura)
+        pendientes = faltan(ot, datos)
+        if pendientes:
+            st.error(F.mensaje_faltan(pendientes))
+            return
+        try:
+            ok, msg = S.cerrar_trabajo(ot, usuario, datos.get("trabajo_realizado"), datos.get("causa"), horas,
+                                       falta_factura, sintoma=datos.get("sintoma"),
+                                       modo_falla_id=datos.get("modo_falla_id"),
+                                       especialidad=datos.get("especialidad"), maquina_id=datos.get("maquina_id"))
+        except Exception as e:
+            ui.error_amigable("No se pudo cerrar la OT.", e)
+            return
         if ok:
             _flash(msg)
         st.error(msg)
@@ -563,6 +572,22 @@ def _tab_repuestos(ot, lectura=False, usuario=None):
         _flash(texto)
 
 
+def _texto_cierre(ot):
+    """Síntoma, causa, solución y modo de falla en markdown (texto escapado)."""
+    from database import fallas_similares as F
+    modo = next((m.get("nombre") for m in F.modos() if m.get("id") == ot.get("modo_falla_id")), None)
+    lineas = []
+    if ot.get("sintoma"):
+        lineas.append(f"**Síntoma:** {ui.texto_md(ot['sintoma'])}")
+    lineas.append(f"**Causa:** {ui.texto_md(ot.get('causa') or '—')}")
+    lineas.append(f"**Qué se hizo:** {ui.texto_md(ot.get('trabajo_realizado') or '—')}")
+    extra = " · ".join(x for x in (f"Modo de falla: {modo}" if modo else "",
+                                   f"Especialidad: {ot['especialidad']}" if ot.get("especialidad") else "") if x)
+    if extra:
+        lineas.append(f":gray[{ui.texto_md(extra)}]")
+    return "  \n".join(lineas)
+
+
 def _datos_lectura(ot, maquina):
     """Datos y costos para gerencia: solo para leer."""
     repuestos = {r["id"]: r for r in get_repuestos_cached()}
@@ -583,9 +608,8 @@ def _datos_lectura(ot, maquina):
              ("Factura", ot.get("numero_factura") or "—"), ("OT OpenOrange", ot.get("nro_ot_openorange") or "—"),
              ("OC OpenOrange", ot.get("nro_oc_openorange") or "—")]
     st.markdown("  \n".join(f"**{k}:** {ui.texto_md(v)}" for k, v in filas))
-    if ot.get("trabajo_realizado") or ot.get("causa"):
-        st.markdown(f"**Qué se hizo:** {ui.texto_md(ot.get('trabajo_realizado') or '—')}  \n"
-                    f"**Causa:** {ui.texto_md(ot.get('causa') or '—')}"
+    if ot.get("trabajo_realizado") or ot.get("causa") or ot.get("sintoma"):
+        st.markdown(_texto_cierre(ot)
                     + (f" · {float(ot.get('horas_trabajadas') or 0):.1f} h de trabajo" if ot.get("horas_trabajadas") else ""))
 
 
@@ -633,11 +657,9 @@ def _tab_datos(ot, usuario, maquina):
                 S.refrescar_ots()
                 _flash(f"{ot.get('codigo')} actualizada.")
 
-    if ot.get("trabajo_realizado") or ot.get("causa") or ot.get("horas_trabajadas"):
+    if ot.get("trabajo_realizado") or ot.get("causa") or ot.get("sintoma") or ot.get("horas_trabajadas"):
         st.markdown("**Cierre**")
-        st.markdown(f"{ui.texto_md(ot.get('trabajo_realizado') or '—')}  \n"
-                    f":gray[Causa: {ui.texto_md(ot.get('causa') or '—')} · Horas trabajadas: "
-                    f"{float(ot.get('horas_trabajadas') or 0):.1f}]")
+        st.markdown(_texto_cierre(ot) + f"  \n:gray[Horas trabajadas: {float(ot.get('horas_trabajadas') or 0):.1f}]")
 
     with st.expander("Costos"):
         _costos(ot, maquina, tecnicos)
@@ -647,10 +669,12 @@ def _tab_datos(ot, usuario, maquina):
             if E.esta_abierta(ot) and ui.boton_confirmar(
                     "Forzar cierre", f"ot_forzar_{oid}", "Cierra la OT aunque falte el permiso. Queda anotado. ¿Confirmás?",
                     texto_confirmar="Sí, forzar cierre"):
-                S.cambiar_estado(ot, "Completada", forzar=True, usuario=usuario)
-                update_ot(oid, {"etapa": "cerrada"})
-                S.refrescar_ots()
-                _flash(f"{ot.get('codigo')} cerrada.")
+                ok, msg = S.cambiar_estado(ot, "Completada", forzar=True, usuario=usuario)
+                if ok:
+                    update_ot(oid, {"etapa": "cerrada"})
+                    S.refrescar_ots()
+                    _flash(f"{ot.get('codigo')} cerrada.")
+                st.error(msg)
             if ui.boton_confirmar("Eliminar OT", f"ot_borrar_{oid}",
                                   f"Se elimina **{ot.get('codigo')}** con su bitácora. No se puede deshacer.",
                                   texto_confirmar="Sí, eliminar"):
@@ -937,6 +961,11 @@ def render_expediente(ot, usuario):
     if S.falta_permiso(ot) and E.esta_abierta(ot):
         etiquetas.append(":red-badge[Falta permiso de trabajo]")
     st.markdown(" ".join(etiquetas))
+
+    if E.esta_abierta(ot) and (ot.get("tipo_mantenimiento") or "Correctivo") == "Correctivo" and desc:
+        from views.cierre_falla import tarjetas_antecedentes
+        with st.container():
+            tarjetas_antecedentes(desc, ot.get("maquina_id"), f"exp_ant_{oid}", excluir_ot_id=oid, plegado=True)
 
     lectura = solo_lectura(usuario)
     c_parada, c_espera = st.columns([1, 2], vertical_alignment="center")
