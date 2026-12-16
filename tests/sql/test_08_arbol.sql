@@ -8,14 +8,19 @@ declare
     v_ext bigint := (select id from maquinas where codigo = 'R9-PB-EXT');
     v jsonb; a bigint; b bigint; c bigint; d bigint; e bigint; f bigint;
 begin
-    -- 08b: las 20 partes cuelgan de la R9 con 001A..001T, sin el prefijo en el nombre
-    assert (select count(*) from maquinas where parent_id = v_r9) = 20, 'la R9 tiene que tener 20 conjuntos';
-    assert (select codigo_jerarquico from maquinas where id = v_ext) = '001A', 'Extrusoras = 001A';
-    assert (select codigo_jerarquico from maquinas where codigo = 'R9-P3-TAB') = '001T', 'Tableros 3er piso = 001T';
+    -- 08b: la R9 con 4 pisos + Bobinadora, las partes debajo de su piso; periféricos agrupados
+    assert (select count(*) from maquinas where parent_id = v_r9) = 5, 'la R9 tiene 4 pisos y la Bobinadora';
+    assert (select count(*) from public.fn_descendientes(v_r9)) = 25, 'R9 + 4 pisos + 20 partes';
+    assert (select codigo_jerarquico from maquinas where id = v_ext) = '001A01', 'Extrusoras = 001A01';
+    assert (select codigo_jerarquico from maquinas where codigo = 'R9-P3-TAB') = '001D05', 'Tableros 3er piso = 001D05';
+    assert (select codigo_jerarquico from maquinas where codigo = 'R9-BOB') = '001E', 'Bobinadora = 001E';
+    assert (select codigo_jerarquico from maquinas where codigo = 'PER-CMP') = '002A', 'Compresor = 002A';
+    assert (select codigo_jerarquico from maquinas where codigo = 'PER-CCO') = '006', 'Cortadoras = 006';
+    assert (select count(*) from maquinas where parent_id is null) = 6, '6 máquinas raíz';
     assert (select nombre from maquinas where id = v_ext) = 'Extrusoras (cañones) A a I', 'sin prefijo COEX R9';
     assert (select codigo from maquinas where id = v_ext) = 'R9-PB-EXT', 'el código de siempre no cambia';
-    assert (select tipo_nodo from maquinas where id = v_ext) = 'Conjunto', 'tipo Conjunto';
-    assert (select ruta from v_arbol_activos where id = v_ext) = 'COEX Reifenhäuser Evolution 9 capas › Extrusoras (cañones) A a I', 'ruta';
+    assert (select tipo_nodo from maquinas where id = v_ext) = 'Subconjunto', 'tipo Subconjunto';
+    assert (select ruta from v_arbol_activos where id = v_ext) = 'COEX Reifenhäuser Evolution 9 capas › Planta baja › Extrusoras (cañones) A a I', 'ruta';
     assert (select maquina_id from ots where codigo = 'OT-0001') = v_ext, 'la OT sigue en el mismo equipo';
 
     -- Crear una máquina y 4 niveles de hijos
@@ -39,8 +44,8 @@ begin
 
     -- Mover el conjunto a la R9: se recalcula el subárbol y la OT sigue apuntando al mismo id
     v := public.rpc_mover_nodo(b, v_r9);
-    assert v ->> 'codigo_jerarquico' = '001U', 'nuevo código del conjunto: ' || (v ->> 'codigo_jerarquico');
-    assert (select codigo_jerarquico from maquinas where id = f) = '001U01a01', 'subárbol recalculado';
+    assert v ->> 'codigo_jerarquico' = '001F', 'nuevo código del conjunto: ' || (v ->> 'codigo_jerarquico');
+    assert (select codigo_jerarquico from maquinas where id = f) = '001F01a01', 'subárbol recalculado';
     assert (select nivel from maquinas where id = f) = 5, 'nivel';
     assert (select maquina_id from ots where codigo = 'OT-0002') = f, 'la OT no se rompe';
     assert (select count(*) from historial_codigos_activos where activo_id = f) = 1, 'historial del código';
