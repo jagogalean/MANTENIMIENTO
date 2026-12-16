@@ -38,9 +38,8 @@ def _refrescar():
 
 @st.dialog("Nuevo plan preventivo", width="large")
 def _dialogo_nuevo(maquinas):
-    mapa = {m["id"]: m for m in maquinas}
-    maquina_id = st.selectbox("Máquina *", list(mapa.keys()), index=None, placeholder="Escribí para buscar",
-                              format_func=lambda i: mapa[i]["nombre"])
+    from views.selector_activo import selector_activo
+    maquina_id = selector_activo("Máquina o componente *", maquinas=maquinas)
     nombre = st.text_input("Nombre del plan *", placeholder="Ej.: Lubricación mensual")
     c1, c2 = st.columns(2)
     frecuencia = c1.number_input("Frecuencia (días) *", min_value=1, step=1, value=30)

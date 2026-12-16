@@ -119,10 +119,9 @@ def _tarjeta_mia(ot, mapa_maq, repuestos, ahora):
 @st.dialog("Avisar una falla")
 def _dialogo_aviso(usuario):
     maquinas = st.session_state.get("maquinas", [])
-    mapa = {m["id"]: m for m in maquinas}
     ahora = ui.ahora()
-    maquina_id = st.selectbox("Máquina *", list(mapa.keys()), index=None, placeholder="Escribí para buscar",
-                              format_func=lambda i: mapa[i]["nombre"])
+    from views.selector_activo import selector_activo
+    maquina_id = selector_activo("Máquina o componente *", maquinas=maquinas)
     descripcion = st.text_area("¿Qué pasa? *", placeholder="Ej.: pierde aceite el reductor")
     parada = st.toggle("La máquina está parada")
     me_la_asigno = st.toggle("Me la asigno y la trabajo yo", value=True)

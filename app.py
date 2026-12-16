@@ -297,6 +297,11 @@ def pagina_maquinas():
     render_maquinas(solo_lectura=usuario.get("rol") != "admin")
 
 
+def pagina_arbol():
+    from views.arbol import render_arbol
+    render_arbol(usuario)
+
+
 def pagina_repuestos_consulta():
     render_repuestos(modo_consulta=True)
 
@@ -359,6 +364,7 @@ p_ots = P(pagina_ots, ui.con_contador("Órdenes de trabajo", ots_urgentes + back
 p_preventivo = P(pagina_preventivo, ui.con_contador("Preventivo", preventivos_proximos), ":material/event_repeat:", "preventivo")
 p_rutinas = P(pagina_rutinas, "Rutinas del operador", ":material/fact_check:", "rutinas")
 p_maquinas = P(pagina_maquinas, "Máquinas", ":material/precision_manufacturing:", "maquinas")
+p_arbol = P(pagina_arbol, "Árbol de activos", ":material/account_tree:", "arbol")
 p_fallas = P(render_fallas, ui.con_contador("Fallas y RCA", fallas_abiertas), ":material/troubleshoot:", "fallas")
 p_recepcion = P(render_checklists, "Recepción y entrega", ":material/swap_horiz:", "recepcion",
                 default=desde_qr_checklist and any(r in ("admin", "tecnico") for r in roles))
@@ -378,7 +384,7 @@ if rol == "admin":
     paginas = {
         "": [p_inicio],
         "Trabajo": [p_ots, p_preventivo, p_rutinas],
-        "Activos": [p_maquinas, p_fallas, p_recepcion],
+        "Activos": [p_maquinas, p_arbol, p_fallas, p_recepcion],
         "Almacén y compras": [p_repuestos, p_compras, p_comparativo, p_terceros],
         "Gestión": [p_presupuesto, p_reportes, p_productividad, p_produccion, p_asistencia],
         "Configuración": [p_tecnicos, p_usuarios],
@@ -386,7 +392,7 @@ if rol == "admin":
 elif rol == "gerente" and len(roles) == 1:
     paginas = {
         "": [p_inicio],
-        "Mantenimiento": [p_ots, p_maquinas],
+        "Mantenimiento": [p_ots, p_maquinas, p_arbol],
         "Gestión": [p_presupuesto, p_reportes, p_productividad, p_produccion],
         "Trabajo": [p_rutinas],
     }
@@ -447,7 +453,7 @@ if paginas is None:
         # varios roles: una sección del menú por rol, sin pantallas repetidas
         paginas = {}
         if "gerente" in roles:
-            paginas.update({"": [p_inicio], "Mantenimiento": [p_ots, p_maquinas],
+            paginas.update({"": [p_inicio], "Mantenimiento": [p_ots, p_maquinas, p_arbol],
                             "Gestión": [p_presupuesto, p_reportes, p_productividad, p_produccion], "Trabajo": [p_rutinas]})
         vistas = {p.url_path for grupo in paginas.values() for p in grupo}
         for i, r in enumerate(otros):

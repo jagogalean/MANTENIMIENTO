@@ -32,14 +32,12 @@ def dialogo_nueva_ot(usuario):
     if not maquinas:
         st.warning("Primero cargá al menos una máquina (Activos → Máquinas).")
         return
-    mapa_maq = {m["id"]: m for m in maquinas}
     tecnicos = {t["id"]: t for t in st.session_state.get("tecnicos", [])}
     terceros = [t for t in st.session_state.get("terceros", []) if t.get("activo") is not False]
     mapa_ter = {t["id"]: t for t in terceros}
 
-    maquina_id = st.selectbox(
-        "Máquina *", list(mapa_maq), index=None, placeholder="Escribí para buscar la máquina",
-        format_func=lambda i: f"{mapa_maq[i].get('nombre')} · {mapa_maq[i].get('codigo') or ''}".strip(" ·"))
+    from views.selector_activo import selector_activo
+    maquina_id = selector_activo("Máquina o componente *", maquinas=maquinas)
     descripcion = st.text_area("¿Qué pasa o qué hay que hacer? *",
                                placeholder="Ej.: ruido en el rodamiento lado operador del enrollador")
     c1, c2 = st.columns(2)
