@@ -33,6 +33,17 @@ def _arbol():
     return A.Arbol(st.session_state.get("maquinas", []))
 
 
+def _planes():
+    planes = st.session_state.get("planes")
+    if planes is None:
+        try:
+            from database.conection import get_planes
+            planes = st.session_state["planes"] = get_planes() or []
+        except Exception:
+            planes = []
+    return planes
+
+
 def _codigos_ot():
     return {o.get("id"): o.get("codigo") for o in st.session_state.get("ots", [])}
 
@@ -197,10 +208,14 @@ def _dialogo_nueva(usuario):
     sugerido = f"{tipo.split(' ')[0]} {arbol.nombre(linea) if linea else ''} {fecha:%m/%Y}".strip()
     nombre = st.text_input("Nombre *", value=sugerido, key=f"np_nombre_{tipo}_{linea}_{fecha}")
     notas = st.text_area("Notas", key="np_notas", height=68)
-    n_fijas = len([t for t in D.plantillas() if t.get("activo") is not False and t.get("tipo_parada") == tipo
-                   and t.get("linea_id") in (None, linea)])
-    if n_fijas:
-        st.caption(f"Se cargan solas {n_fijas} tarea(s) fija(s) de «{tipo}». Después las podés editar.")
+    a_mano, tocan, no_tocan = P.tareas_fijas_previstas(D.plantillas(), _planes(), tipo, linea, fecha)
+    if a_mano or tocan or no_tocan:
+        partes = [f"{a_mano} tarea(s) fija(s)"] if a_mano else []
+        if tocan:
+            partes.append(f"{tocan} preventivo(s) que vencen para esa fecha")
+        st.caption(f"Se cargan solas {' y '.join(partes) or 'ninguna tarea'} de «{tipo}». "
+                   + (f"Otros {no_tocan} preventivo(s) de este tipo todavía no vencen y no entran. " if no_tocan else "")
+                   + "Después las podés editar.")
     if st.button("Crear parada", type="primary", use_container_width=True):
         if aclara.get(tipo) and not aclaracion.strip():
             st.error("Para este tipo de parada hay que aclarar el motivo.")
@@ -212,7 +227,8 @@ def _dialogo_nueva(usuario):
             st.error(str(e))
             return
         st.session_state["parada_sel_id"] = (r or {}).get("parada_id")
-        _flash(f"Parada creada{' con ' + str(r['tareas_fijas']) + ' tarea(s) fija(s)' if (r or {}).get('tareas_fijas') else ''}.")
+        _flash(f"Parada creada{' con ' + str(r['tareas_fijas']) + ' tarea(s) fija(s)' if (r or {}).get('tareas_fijas') else ''}"
+               + (f" ({r['preventivos']} del plan preventivo)" if (r or {}).get("preventivos") else "") + ".")
 
 
 @st.dialog("Cerrar parada", width="large")
@@ -236,7 +252,10 @@ def _dialogo_cerrar(parada, items, paradas, usuario):
                              else _etiqueta_parada(por_id[i]))
     if st.button("Cerrar la parada", type="primary", use_container_width=True):
         _ejecutar(D.cerrar, lambda x: f"Parada cerrada: {x.get('realizados', 0)} realizados, {x.get('no_realizados', 0)} "
-                  f"no realizados" + (f", {x['movidos']} pasados a la próxima." if x.get("movidos") else "."),
+                  f"no realizados" + (f", {x['movidos']} pasados a la próxima" if x.get("movidos") else "")
+                  + (f". {x['planes_avanzados']} preventivo(s) avanzaron su próxima fecha" if x.get("planes_avanzados") else "")
+                  + (f". ⚠️ {x['planes_con_error']} preventivo(s) no se pudieron completar: revisá sus OTs"
+                     if x.get("planes_con_error") else "") + ".",
                   parada["id"], _nombre(usuario), datetime.combine(f, h), mover)
 
 
@@ -479,10 +498,46 @@ def _tarjeta_item(item, parada, reps, por_rep, arbol, codigos, editable, usuario
                 _ejecutar(D.cancelar_item, "Trabajo sacado de la parada.", item["id"], _nombre(usuario))
 
 
+def _traer_preventivos(parada, arbol, usuario):
+    pid = parada["id"]
+    todos = st.checkbox("Mostrar también los que no paran la máquina", key=f"tp_todos_{pid}")
+    filas = P.preventivos_para(parada, _planes(), arbol, D.items(), solo_con_parada=not todos)
+    if not filas:
+        st.info("No hay preventivos de esta línea para traer." if parada.get("linea_id") else "No hay preventivos para traer.")
+        return
+    st.caption("Ya vienen marcados los que vencen antes de la parada (o hasta 30 días después, según su frecuencia). "
+               "Al empezar la parada se genera la OT de cada uno, y al completarla el plan avanza a su próxima fecha.")
+    tabla = []
+    for f in filas:
+        p = f["plan"]
+        if f["en_parada"] == pid:
+            situacion = "Ya está en esta parada"
+        elif f["en_parada"]:
+            situacion = "Ya está en otra parada"
+        else:
+            situacion = "Le toca" if f["toca"] else "Todavía no vence"
+        tabla.append({"id": p["id"], "Traer": f["toca"] and not f["en_parada"],
+                      "Equipo": P.ruta(arbol, p.get("maquina_id")) or arbol.nombre(p.get("maquina_id")),
+                      "Plan": p.get("nombre_plan"), "Cada (días)": p.get("frecuencia_dias"),
+                      "Próxima": P.a_fecha(p.get("proxima_ejecucion")), "Horas de parada": float(p.get("horas_parada") or 0),
+                      "Situación": situacion})
+    editado = st.data_editor(
+        tabla, key=f"tp_tabla_{pid}_{todos}", hide_index=True, use_container_width=True,
+        disabled=["id", "Equipo", "Plan", "Cada (días)", "Próxima", "Horas de parada", "Situación"],
+        column_order=["Traer", "Equipo", "Plan", "Cada (días)", "Próxima", "Horas de parada", "Situación"],
+        column_config={"Traer": st.column_config.CheckboxColumn(width="small"),
+                       "Próxima": st.column_config.DateColumn(format="DD/MM/YYYY")})
+    elegidos = [f["id"] for f in editado if f.get("Traer") and f.get("Situación") in ("Le toca", "Todavía no vence")]
+    if st.button(f"Traer {len(elegidos)} preventivo(s)", type="primary", disabled=not elegidos, key=f"tp_btn_{pid}"):
+        _ejecutar(D.traer_planes, lambda n: f"{n or 0} preventivo(s) agregados a la parada.", pid, elegidos, _nombre(usuario))
+
+
 def _tab_backlog(parada, items, item_reps, arbol, editable, usuario):
     if editable:
         with st.expander("+ Agregar un trabajo a mano (o una tarjeta TPM)"):
             _form_trabajo(parada, usuario)
+        with st.expander("+ Traer preventivos del plan"):
+            _traer_preventivos(parada, arbol, usuario)
     c1, c2, c3 = st.columns(3)
     prios = c1.multiselect("Prioridad", P.PRIORIDADES, key=f"f_prio_{parada['id']}")
     esps = c2.multiselect("Especialidad", P.ESPECIALIDADES + ["Sin especialidad"], key=f"f_esp_{parada['id']}")
@@ -665,15 +720,19 @@ def _tab_resultado(parada, items, paradas, todos_items, arbol):
 def _tab_configuracion(arbol):
     tipos = D.tipos()
     st.markdown("**Tareas fijas por tipo de parada**")
-    st.caption("Se cargan solas al crear una parada de ese tipo (y de esa línea, si se indica). Después se pueden editar.")
+    st.caption("Se cargan solas al crear una parada de ese tipo (y de esa línea, si se indica). Después se pueden editar. "
+               "Las que son un **plan preventivo** entran solo si el plan vence para la fecha de la parada.")
     nombres = [t["nombre"] for t in tipos]
     tipo = st.selectbox("Tipo de parada", nombres, key="cfg_tipo")
     lista = [t for t in D.plantillas() if t.get("tipo_parada") == tipo]
     for t in lista:
         c1, c2 = st.columns([5, 1], vertical_alignment="center")
         linea = arbol.nombre(t["linea_id"]) if t.get("linea_id") in arbol.nodos else "todas las líneas"
+        plan = next((p for p in _planes() if p.get("id") == t.get("plan_id")), None) if t.get("plan_id") else None
+        extra = (f" :violet-badge[Plan preventivo] :gray[· próxima {ui.fecha_corta(plan.get('proxima_ejecucion'))}]"
+                 if plan else "")
         c1.markdown(f":{P.COLOR_ST.get(t.get('bloque'), 'gray')}-badge[{t.get('bloque')}] **{t.get('prioridad')}** · "
-                    f"{ui.texto_md(t.get('descripcion'))} :gray[· {ui.texto_md(linea)}]")
+                    f"{ui.texto_md(t.get('descripcion'))} :gray[· {ui.texto_md(linea)}]{extra}")
         if c2.button("Quitar", key=f"pl_del_{t['id']}", type="tertiary"):
             _ejecutar(D.borrar_plantilla, "Tarea fija quitada.", t["id"])
     with st.form("form_plantilla", clear_on_submit=True, border=True):

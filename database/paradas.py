@@ -19,7 +19,8 @@ PRIORIDADES = ["A", "B", "C"]
 NOMBRE_PRIORIDAD = {"A": "A · urgente", "B": "B · importante", "C": "C · si da el tiempo"}
 ESTADOS_ITEM = ["Pendiente", "Planificado", "Repuestos OK", "Realizado", "No realizado", "Cancelado"]
 ACTIVOS = ("Pendiente", "Planificado", "Repuestos OK")
-ORIGENES = {"aviso": "Aviso QR", "ot": "OT", "preventivo": "Preventivo", "tarjeta": "Tarjeta TPM",
+ORIGENES = {"aviso": "Aviso QR", "ot": "OT", "preventivo": "Paso del preventivo", "plan": "Plan preventivo",
+            "tarjeta": "Tarjeta TPM",
             "plan_accion": "Plan de acción", "manual": "Cargado a mano"}
 DURACIONES = [2, 4, 8, 12]
 ESPECIALIDADES = ["Mecánica", "Eléctrica", "Instrumentación", "Operación", "Terceros"]
@@ -126,6 +127,65 @@ def ot_de(item):
 
 def reps_de(item_reps, item_id):
     return [r for r in item_reps if r.get("item_id") == item_id]
+
+
+# ------------------------------------------------------------------
+# Plan preventivo ↔ parada (misma regla que sql/11_paradas_preventivos.sql)
+# ------------------------------------------------------------------
+def margen_plan(frecuencia_dias):
+    """Días antes del vencimiento en que un preventivo ya entra en una parada: la mitad de su frecuencia,
+    como mucho 30 (un mensual entra si vence dentro de 15 días; un semestral, dentro de 30)."""
+    return min(max(int(frecuencia_dias or 30) // 2, 1), 30)
+
+
+def plan_toca(plan, fecha):
+    """¿Le toca a este plan entrar en una parada de esta fecha? (vencido o vence pronto; sin fecha, sí)."""
+    proxima = a_fecha(plan.get("proxima_ejecucion"))
+    fecha = a_fecha(fecha)
+    if proxima is None or fecha is None:
+        return True
+    return proxima <= fecha + timedelta(days=margen_plan(plan.get("frecuencia_dias")))
+
+
+def planes_en_paradas(items):
+    """{plan_id: parada_id} de los planes que ya están pendientes en alguna parada."""
+    return {i.get("origen_id"): i.get("parada_id") for i in items
+            if i.get("origen_tipo") == "plan" and i.get("estado") in ACTIVOS}
+
+
+def preventivos_para(parada, planes, arbol, items, solo_con_parada=True):
+    """Planes preventivos que se pueden traer a la parada, de su línea, ordenados por vencimiento.
+    Cada fila: {plan, toca, en_parada (id de la parada donde ya está, o None)}."""
+    linea = parada.get("linea_id")
+    ocupados = planes_en_paradas(items)
+    filas = []
+    for p in planes:
+        if p.get("tipo") == "Compra":
+            continue
+        if solo_con_parada and not _num(p.get("horas_parada")):
+            continue
+        m = p.get("maquina_id")
+        if linea and (m not in arbol.nodos or arbol.raiz(m) != linea):
+            continue
+        filas.append({"plan": p, "toca": plan_toca(p, parada.get("fecha")), "en_parada": ocupados.get(p.get("id"))})
+    return sorted(filas, key=lambda f: (not f["toca"], str(f["plan"].get("proxima_ejecucion") or "0000"),
+                                        f["plan"].get("id") or 0))
+
+
+def tareas_fijas_previstas(plantillas, planes, tipo, linea_id, fecha):
+    """Cuántas tareas fijas entrarían al crear la parada: (a mano, preventivos que vencen, preventivos que no)."""
+    por_id = {p.get("id"): p for p in planes}
+    lista = [t for t in plantillas if t.get("activo") is not False and t.get("tipo_parada") == tipo
+             and t.get("linea_id") in (None, linea_id)]
+    a_mano = sum(1 for t in lista if not t.get("plan_id"))
+    con_plan = [por_id[t["plan_id"]] for t in lista if t.get("plan_id") in por_id]
+    tocan = sum(1 for p in con_plan if plan_toca(p, fecha))
+    return a_mano, tocan, len(con_plan) - tocan
+
+
+def planes_realizados(items):
+    """Trabajos de plan preventivo marcados como realizados: al cerrar la parada el plan tiene que avanzar."""
+    return [i for i in items if i.get("origen_tipo") == "plan" and i.get("estado") == "Realizado" and i.get("origen_id")]
 
 
 # ------------------------------------------------------------------

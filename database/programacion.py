@@ -209,9 +209,9 @@ def detectar_avisos(ocs, planes, maquinas, desde, hasta, params=None, presupuest
 # ----------------------------------------------------------------
 # Sugerencia automática de fechas
 # ----------------------------------------------------------------
-def sugerir_fechas(planes, maquinas, inicio, fijos_ids=(), params=None):
+def sugerir_fechas(planes, maquinas, inicio, fijos_ids=(), params=None, feriados=()):
     """
-    Propone una primera fecha (día hábil) para cada plan que no esté en 'fijos_ids', repartiendo
+    Propone una primera fecha (día hábil, que no sea feriado) para cada plan que no esté en 'fijos_ids', repartiendo
     la carga a lo largo del año:
       - HH en parada por semana y línea, HH de todo el equipo por semana y gasto por mes;
       - evita dos paradas el mismo día en la misma línea;
@@ -224,6 +224,7 @@ def sugerir_fechas(planes, maquinas, inicio, fijos_ids=(), params=None):
     horizonte = int(P["horizonte"])
     hasta = inicio + timedelta(days=horizonte)
     fijos_ids = set(fijos_ids)
+    feriados = {a_fecha(f) for f in feriados or ()} - {None}
 
     L_hp, L_hh, L_c = collections.defaultdict(float), collections.defaultdict(float), collections.defaultdict(float)
     ocupado = collections.defaultdict(int)                     # (día, línea) -> paradas ese día
@@ -257,7 +258,7 @@ def sugerir_fechas(planes, maquinas, inicio, fijos_ids=(), params=None):
         primero = int(P["dias_plan_grande"]) if grande else 0
         for delta in range(primero, min(primero + min(f, horizonte), horizonte)):   # la 1.ª fecha siempre dentro del año proyectado
             cand = inicio + timedelta(days=delta)
-            if cand.weekday() >= 5:                              # solo días hábiles para la primera fecha
+            if cand.weekday() >= 5 or cand in feriados:         # solo días hábiles para la primera fecha
                 continue
             puntaje = 1e-4 * delta                               # a igualdad, la fecha más cercana
             for o in ocurrencias(cand, f, inicio, hasta):
@@ -271,8 +272,8 @@ def sugerir_fechas(planes, maquinas, inicio, fijos_ids=(), params=None):
                     puntaje += ((L_c[mes] + c) ** 2 - L_c[mes] ** 2) / s_c ** 2
                 if hp >= P["hp_minima_coincidencia"] and ocupado[(o, linea)]:
                     puntaje += 50.0                              # dos paradas el mismo día en la misma línea
-                if o.weekday() >= 5:
-                    puntaje += 0.02                              # cae sábado/domingo: se hará el día hábil cercano
+                if o.weekday() >= 5 or o in feriados:
+                    puntaje += 0.02                              # cae sábado/domingo/feriado: se hará el día hábil cercano
             if mejor is None or puntaje < mejor[0]:
                 mejor = (puntaje, cand)
         elegido = mejor[1] if mejor else inicio

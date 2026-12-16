@@ -103,6 +103,37 @@ def test_cierre_e_historial():
     assert fila["Trabajos"] == 2 and fila["Realizados"] == 1 and fila["Horas reales"] == 10.5 and fila["Horas estimadas"] == 8
 
 
+def test_preventivo_entra_en_la_parada_solo_si_le_toca():
+    mensual = {"id": 1, "maquina_id": 3, "frecuencia_dias": 30, "horas_parada": 3, "proxima_ejecucion": "2027-02-10"}
+    semestral = {"id": 2, "maquina_id": 3, "frecuencia_dias": 180, "horas_parada": 4.5, "proxima_ejecucion": "2027-03-15"}
+    compra = {"id": 3, "maquina_id": 3, "frecuencia_dias": 365, "tipo": "Compra", "proxima_ejecucion": "2027-02-01"}
+    sin_parada = {"id": 4, "maquina_id": 3, "frecuencia_dias": 7, "horas_parada": 0, "proxima_ejecucion": "2027-02-01"}
+    compresor = {"id": 5, "maquina_id": 5, "frecuencia_dias": 90, "horas_parada": 2, "proxima_ejecucion": "2027-02-01"}
+    assert P.margen_plan(30) == 15 and P.margen_plan(180) == 30 and P.margen_plan(7) == 3
+    assert P.plan_toca(mensual, "2027-01-30")                 # vence 11 días después: entra
+    assert not P.plan_toca(mensual, "2027-01-20")             # vence 21 días después: todavía no
+    assert P.plan_toca(semestral, "2027-02-20") and not P.plan_toca(semestral, "2027-02-10")
+    assert P.plan_toca({"frecuencia_dias": 30}, "2027-01-01")  # sin fecha: entra
+    arbol = A.Arbol(MAQUINAS)
+    parada = {**PARADA, "fecha": "2027-01-30"}
+    items = [{"origen_tipo": "plan", "origen_id": 2, "estado": "Pendiente", "parada_id": 99}]
+    filas = P.preventivos_para(parada, [mensual, semestral, compra, sin_parada, compresor], arbol, items)
+    assert [f["plan"]["id"] for f in filas] == [1, 2]          # solo la línea de la parada, sin compras ni «sin parada»
+    assert filas[0]["toca"] and filas[1]["en_parada"] == 99
+    assert [f["plan"]["id"] for f in P.preventivos_para(parada, [sin_parada], arbol, [], solo_con_parada=False)] == [4]
+    plantillas = [{"tipo_parada": "Cambio", "linea_id": 1, "plan_id": 1}, {"tipo_parada": "Cambio", "linea_id": 1, "plan_id": 2},
+                  {"tipo_parada": "Cambio", "linea_id": None, "descripcion": "LOTO"}, {"tipo_parada": "TPM", "plan_id": 1}]
+    assert P.tareas_fijas_previstas(plantillas, [mensual, semestral], "Cambio", 1, "2027-01-30") == (1, 1, 1)
+
+
+def test_sugerir_fechas_no_usa_feriados_ni_fines_de_semana():
+    from database import programacion as pg
+    planes = [{"id": i, "maquina_id": 1, "frecuencia_dias": 365, "horas_hombre": 1, "horas_parada": 3} for i in range(1, 6)]
+    feriados = [date(2027, 2, 2), date(2027, 2, 3)]
+    fechas = pg.sugerir_fechas(planes, {1: {"linea": "R9"}}, date(2027, 2, 1), feriados=feriados)
+    assert all(f.weekday() < 5 and f not in feriados and f >= date(2027, 2, 1) for f in fechas.values())
+
+
 def test_la_ot_diferida_no_cuenta_como_atrasada():
     from database import ots_servicio as S
     ot = {"estado": "Diferida a parada", "etapa": "diferida", "fecha_prometida": "2020-01-01"}
@@ -321,3 +352,47 @@ def test_gerencia_ve_las_paradas_sin_botones():
     assert not at.exception, at.exception
     assert not any(b.label in ("+ Nueva parada", "Sí, empezar", "Confirmar la parada") for b in at.button)
     assert "Tareas fijas" not in [t.label for t in at.tabs]
+
+
+def test_preventivos_del_plan_en_la_parada_y_el_plan_avanza_al_cerrar():
+    from database import paradas_db as D
+    pid, ext, _ = _planta()
+    DB.nueva_fila("tipos_parada", {"nombre": "Cambio de filtro / tareas fijas", "requiere_aclaracion": False, "activo": True, "orden": 5})
+    vence = DB.nueva_fila("planes_preventivos", {"maquina_id": ext, "nombre_plan": "Preventivo Mensual", "frecuencia_dias": 30,
+                                                 "tipo": "Mantenimiento", "horas_hombre": 8.25, "horas_parada": 3,
+                                                 "costo_estimado": 648000, "proxima_ejecucion": "2027-02-08"})
+    lejos = DB.nueva_fila("planes_preventivos", {"maquina_id": ext, "nombre_plan": "Preventivo Semestral", "frecuencia_dias": 180,
+                                                 "tipo": "Mantenimiento", "horas_hombre": 6.75, "horas_parada": 4.5,
+                                                 "costo_estimado": 0, "proxima_ejecucion": "2027-06-01"})
+    DB.nueva_fila("plan_actividades", {"plan_id": vence["id"], "actividad": "Revisar resistencias"})
+    for plan in (vence, lejos):
+        DB.nueva_fila("plantillas_parada", {"tipo_parada": "Cambio de filtro / tareas fijas", "linea_id": 1, "plan_id": plan["id"],
+                                            "bloque": "Planificado", "descripcion": plan["nombre_plan"], "prioridad": "B",
+                                            "activo": True})
+    r = D.crear_parada("Filtro R9 febrero", "Cambio de filtro / tareas fijas", "2027-02-03", "06:00", 6, 1, usuario="Javier")
+    assert r["preventivos"] == 1 and r["preventivos_no_vencen"] == 1
+    nueva = r["parada_id"]
+    item = next(i for i in DB.tablas["parada_items"] if i["parada_id"] == nueva)
+    assert item["origen_tipo"] == "plan" and item["origen_id"] == vence["id"] and item["duracion_h"] == 3
+
+    # «Traer preventivos» en la otra parada: el semestral sí se puede traer, el mensual ya está en otra
+    st.cache_data.clear()
+    at = _pantalla(_app_paradas, ADMIN, extra={"parada_sel_id": pid, "planes": DB.tablas["planes_preventivos"]})
+    assert not at.exception, at.exception
+    assert any(b.label.startswith("Traer ") for b in at.button)
+    assert D.traer_planes(pid, [vence["id"], lejos["id"]], "Javier") == 1
+    assert any(i["origen_tipo"] == "plan" and i["origen_id"] == lejos["id"] and i["parada_id"] == pid
+               for i in DB.tablas["parada_items"])
+
+    # empieza la parada: OT «Preventivo» con el plan; se hace y al cerrar el plan avanza
+    st.session_state["planes"] = DB.tablas["planes_preventivos"]
+    D.iniciar(nueva, "Javier")
+    ot = next(o for o in DB.tablas["ots"] if o.get("plan_id") == vence["id"])
+    assert ot["tipo_mantenimiento"] == "Preventivo" and "Revisar resistencias" in ot["descripcion"]
+    item["estado"] = "Realizado"
+    r = D.cerrar(nueva, "Javier", fin=datetime(2027, 2, 3, 14, 0))
+    assert r["planes_avanzados"] == 1 and r["planes_con_error"] == 0
+    assert next(o for o in DB.tablas["ots"] if o["id"] == ot["id"])["estado"] == "Completada"
+    plan = next(p for p in DB.tablas["planes_preventivos"] if p["id"] == vence["id"])
+    assert plan["proxima_ejecucion"] == "2027-03-10" and plan["ultima_ejecucion"] == "2027-02-03"
+    assert any(e.get("plan_id") == vence["id"] for e in DB.tablas["plan_ejecuciones"])
