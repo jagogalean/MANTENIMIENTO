@@ -154,7 +154,15 @@ def crear_ot(datos, carrito=None):
     if parada:
         fila["maquina_parada"] = True
         fila["fecha_inicio_parada"] = fila.get("fecha_inicio")
-    creada = insert_ot(fila)
+    if usuario and not fila.get("creado_por"):
+        fila["creado_por"] = _nombre_usuario(usuario)
+    try:
+        creada = insert_ot(fila)
+    except Exception as e:
+        if "creado_por" not in str(e):
+            raise
+        fila.pop("creado_por", None)                 # base sin sql/14_vista_campo.sql
+        creada = insert_ot(fila)
     ot_id = creada[0]["id"] if creada else None
     origen = {"operador": "Aviso del operador", "qr_publico": "Aviso por QR", "tecnico": "Aviso del técnico"}.get(
         fila.get("origen"), "OT creada")
@@ -390,8 +398,9 @@ def mover_etapa(ot, etapa, usuario, esperando_a=None, fecha_prometida=None, nota
     return True, f"{ot.get('codigo')} pasó a «{E.NOMBRE[etapa]}»."
 
 
-def cambiar_parada(ot, parada, usuario):
-    patch = E.patch_parada(ot, parada, _ahora())
+def cambiar_parada(ot, parada, usuario, momento=None):
+    """Marca o desmarca la máquina parada. momento: hora real (por defecto, ahora)."""
+    patch = E.patch_parada(ot, parada, momento or _ahora())
     if not patch:
         return
     update_ot(ot["id"], patch)

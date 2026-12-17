@@ -6,11 +6,13 @@ from views import ui
 
 # "operador" solo reporta fallas; "logistica" carga y ve Productividad; "consulta_asistencia" solo LEE
 # la asistencia (sin salarios); "asistencia" tiene acceso completo a Asistencia (con salarios).
+# "consulta" entra a la vista de campo y solo mira stock y OTs (no descuenta ni crea).
 # "planificacion" carga la planilla de producción; "ventas" solo la mira.
 # Un usuario puede tener VARIOS roles (por ejemplo Técnico + Logística): se guardan separados por coma en «rol».
-ROLES = ["admin", "gerente", "tecnico", "operador", "logistica", "asistencia", "consulta_asistencia", "planificacion", "ventas"]
+ROLES = ["admin", "gerente", "tecnico", "consulta", "operador", "logistica", "asistencia", "consulta_asistencia", "planificacion", "ventas"]
 NOMBRE_ROL = {
     "admin": "Coordinador (todo)", "gerente": "Gerencia (solo mira)", "tecnico": "Técnico (sus OTs)",
+    "consulta": "Consulta (stock y OTs, solo mira; vista de campo)",
     "operador": "Operador (reporta fallas)", "logistica": "Logística (productividad)",
     "asistencia": "Asistencia (completo, con salarios)", "consulta_asistencia": "Consulta de asistencia (sin salarios)",
     "planificacion": "Coordinador de producción (carga la planilla)", "ventas": "Ventas (solo mira la producción)",
