@@ -693,6 +693,69 @@ def sembrar_modos(db):
     return db.tablas["modos_falla"]
 
 
+# ---- TNP (sql/13_tnp.sql) ----
+def _tnp_importar(db, p_filas, p_archivo=None, p_usuario=None):
+    from database import tnp as T
+    nuevos = actualizados = 0
+    for f in p_filas:
+        datos = {**f, "codigo_evento": int(f["codigo_evento"]), "archivo": p_archivo, "cargado_por": p_usuario,
+                 "activo_id": T.resolver_activo(db.tablas["mapeo_causas_tnp"], f["maquina"], f.get("codigo"), f.get("subcodigo"))}
+        if datos.get("minutos") is None and datos.get("fin"):
+            datos["minutos"] = max((T.a_datetime(datos["fin"]) - T.a_datetime(datos["inicio"])).total_seconds() / 60, 0)
+        existente = next((r for r in db.tablas["registro_paradas"] if r["codigo_evento"] == datos["codigo_evento"]), None)
+        if existente:
+            existente.update(datos)
+            actualizados += 1
+        else:
+            db.nueva_fila("registro_paradas", datos)
+            nuevos += 1
+    return {"nuevos": nuevos, "actualizados": actualizados, "total": nuevos + actualizados}
+
+
+def _tnp_guardar_mapeo(db, p_maquina, p_codigo, p_subcodigo, p_activo_id, p_usuario=None):
+    from database import tnp as T
+    k = lambda v: (v or "").strip().lower()
+    db.tablas["mapeo_causas_tnp"] = [m for m in db.tablas["mapeo_causas_tnp"]
+                                     if (k(m["maquina"]), k(m.get("codigo")), k(m.get("subcodigo")))
+                                     != (k(p_maquina), k(p_codigo), k(p_subcodigo))]
+    if p_activo_id is not None:
+        db.nueva_fila("mapeo_causas_tnp", {"maquina": p_maquina.strip(), "codigo": p_codigo or None,
+                                           "subcodigo": p_subcodigo or None, "activo_id": p_activo_id})
+    n = 0
+    for r in db.tablas["registro_paradas"]:
+        if k(r["maquina"]) == k(p_maquina):
+            nuevo = T.resolver_activo(db.tablas["mapeo_causas_tnp"], r["maquina"], r.get("codigo"), r.get("subcodigo"))
+            if nuevo != r.get("activo_id"):
+                r["activo_id"] = nuevo
+                n += 1
+    return {"reubicados": n}
+
+
+def _tnp_accion_crear_ot(db, p_accion_id, p_usuario=None, p_activo_id=None):
+    from database import tnp as T
+    a = next((x for x in db.tablas["acciones_tnp"] if x["id"] == p_accion_id), None)
+    if a is None:
+        raise Exception(f"No existe la acción {p_accion_id}.")
+    if a.get("ot_id"):
+        raise Exception("La acción ya tiene OT.")
+    activo = p_activo_id or a.get("activo_id") or T.resolver_activo(db.tablas["mapeo_causas_tnp"], a["linea"], a.get("codigo"),
+                                                                    a.get("subcodigo"))
+    if activo is None:
+        raise Exception("Elegí el equipo de la OT (la causa no está mapeada al árbol).")
+    texto = " · ".join(x for x in (a.get("issue"), a.get("accion")) if x)
+    ot = db.nueva_fila("ots", {"codigo": _siguiente_codigo_ot(db), "maquina_id": activo, "tipo_mantenimiento": "Correctivo",
+                               "descripcion": f"[TNP {a['linea']} {int(a['mes']):02d}/{a['anio']}] {texto}",
+                               "estado": "Pendiente", "etapa": "nueva", "origen": "tnp", "prioridad": "Media",
+                               "fecha_inicio": datetime.now(timezone.utc).isoformat()})
+    a.update({"ot_id": ot["id"], "activo_id": a.get("activo_id") or activo,
+              "estado": "En proceso" if a.get("estado") == "Pendiente" else a.get("estado")})
+    return {"ot_id": ot["id"], "codigo": ot["codigo"]}
+
+
+RPCS_TNP = {"rpc_tnp_importar": _tnp_importar, "rpc_tnp_guardar_mapeo": _tnp_guardar_mapeo,
+            "rpc_tnp_accion_crear_ot": _tnp_accion_crear_ot}
+
+
 RPCS_PARADAS = {"rpc_crear_parada": _crear_parada, "rpc_diferir_a_parada": _diferir_a_parada,
                 "rpc_parada_item_repuesto": _parada_item_repuesto, "rpc_parada_quitar_repuesto": _parada_quitar_repuesto,
                 "rpc_parada_reservar": _parada_reservar, "rpc_parada_cancelar_item": _parada_cancelar_item,
@@ -706,6 +769,7 @@ class FakeSupabase:
         "ots": {"responsable": "yo", "maquina_parada": False},
         "ot_cotizaciones": {"estado": "Por aprobar", "moneda": "PYG"},
         "ot_eventos": {"tipo": "nota"},
+        "acciones_tnp": {"estado": "Pendiente", "ot_id": None, "parada_item_id": None, "activo_id": None},
     }
 
     def __init__(self):
@@ -723,7 +787,7 @@ class FakeSupabase:
                      "rpc_crear_nodo": _crear_nodo, "rpc_movimiento_stock": _movimiento_stock, "rpc_ajuste_stock": _ajuste_stock,
                      "rpc_repuestos_parecidos": _parecidos, "rpc_mover_nodo": _mover_nodo, "rpc_baja_nodo": _baja_nodo,
                      "rpc_buscar_fallas_similares": _buscar_fallas_similares,
-                     **RPCS_PARADAS}
+                     **RPCS_PARADAS, **RPCS_TNP}
 
     def nueva_fila(self, tabla, datos):
         ahora = datetime.now(timezone.utc).isoformat()

@@ -312,6 +312,11 @@ def pagina_historial_fallas():
     render_historial_fallas(usuario)
 
 
+def pagina_tnp():
+    from views.tnp import render_tnp
+    render_tnp(usuario)
+
+
 def pagina_parada_campo():
     from views.paradas import render_parada_campo
     render_parada_campo(usuario)
@@ -391,6 +396,7 @@ p_paradas = P(pagina_paradas, "Paradas programadas", ":material/event_busy:", "p
 p_maquinas = P(pagina_maquinas, "Máquinas", ":material/precision_manufacturing:", "maquinas")
 p_arbol = P(pagina_arbol, "Árbol de activos", ":material/account_tree:", "arbol")
 p_historial = P(pagina_historial_fallas, "Historial de fallas", ":material/history:", "historial-fallas")
+p_tnp = P(pagina_tnp, "TNP · Four Panel", ":material/timer_off:", "tnp")
 p_fallas = P(render_fallas, ui.con_contador("Fallas y RCA", fallas_abiertas), ":material/troubleshoot:", "fallas")
 p_recepcion = P(render_checklists, "Recepción y entrega", ":material/swap_horiz:", "recepcion",
                 default=desde_qr_checklist and any(r in ("admin", "tecnico") for r in roles))
@@ -413,14 +419,14 @@ if rol == "admin":
         "Trabajo": [p_ots, p_preventivo, p_paradas, p_rutinas],
         "Activos": [p_maquinas, p_arbol, p_fallas, p_historial, p_recepcion],
         "Almacén y compras": [p_repuestos, p_compras, p_comparativo, p_terceros],
-        "Gestión": [p_presupuesto, p_reportes, p_productividad, p_produccion, p_asistencia],
+        "Gestión": [p_presupuesto, p_reportes, p_tnp, p_productividad, p_produccion, p_asistencia],
         "Configuración": [p_tecnicos, p_usuarios],
     }
 elif rol == "gerente" and len(roles) == 1:
     paginas = {
         "": [p_inicio],
         "Mantenimiento": [p_ots, p_paradas, p_maquinas, p_arbol, p_historial],
-        "Gestión": [p_presupuesto, p_reportes, p_productividad, p_produccion],
+        "Gestión": [p_presupuesto, p_reportes, p_tnp, p_productividad, p_produccion],
         "Trabajo": [p_rutinas],
     }
 else:
@@ -453,7 +459,8 @@ def paginas_de(r, principal):
     elif r == "operador":
         lista = [(pagina_reportar_falla, "Reportar falla", ":material/campaign:", "reportar")]
     elif r == "logistica":
-        lista = [(pagina_productividad, "Productividad", ":material/factory:", "productividad")]
+        lista = [(pagina_productividad, "Productividad", ":material/factory:", "productividad"),
+                 (pagina_tnp, "TNP · Four Panel", ":material/timer_off:", "tnp")]
     elif r == "asistencia":
         lista = [(pagina_asistencia, "Asistencia y horas extras", ":material/schedule:", "asistencia")]
     elif r in ("ventas", "planificacion"):
@@ -485,7 +492,7 @@ if paginas is None:
         paginas = {}
         if "gerente" in roles:
             paginas.update({"": [p_inicio], "Mantenimiento": [p_ots, p_paradas, p_maquinas, p_arbol, p_historial],
-                            "Gestión": [p_presupuesto, p_reportes, p_productividad, p_produccion], "Trabajo": [p_rutinas]})
+                            "Gestión": [p_presupuesto, p_reportes, p_tnp, p_productividad, p_produccion], "Trabajo": [p_rutinas]})
         vistas = {p.url_path for grupo in paginas.values() for p in grupo}
         for i, r in enumerate(otros):
             nuevas = [p for p in paginas_de(r, i == 0 and "gerente" not in roles) if p.url_path not in vistas]
