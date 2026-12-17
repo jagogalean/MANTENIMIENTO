@@ -147,13 +147,45 @@ def _historial(arbol, ids):
     filas += [{"Fecha": ui.a_fecha(f.get("fecha_deteccion") or f.get("created_at")), "Qué": "Falla",
                "Dónde": arbol.etiqueta(f.get("maquina_id")), "Tipo": f.get("criticidad") or "",
                "Estado": f.get("estado") or "", "Detalle": str(f.get("descripcion") or "")[:90]} for f in fallas]
+    paradas = _paradas_tnp(ids)
+    filas += [{"Fecha": ui.a_fecha(p.get("inicio")), "Qué": f"Parada {p.get('maquina')} #{p.get('codigo_evento')}",
+               "Dónde": arbol.etiqueta(p.get("activo_id")), "Tipo": f"TNP · {float(p.get('minutos') or 0):.0f} min",
+               "Estado": p.get("grupo") or "",
+               "Detalle": " › ".join(x for x in (p.get("codigo"), p.get("subcodigo")) if x)
+               + (f" — {p.get('observaciones')}" if p.get("observaciones") else "")} for p in paradas]
     if not filas:
-        st.caption("Sin OTs ni fallas en este nodo ni en lo que cuelga de él.")
+        st.caption("Sin OTs, fallas ni paradas de mantenimiento en este nodo ni en lo que cuelga de él.")
         return
     filas.sort(key=lambda f: str(f["Fecha"] or ""), reverse=True)
     st.dataframe(filas, hide_index=True, use_container_width=True,
                  column_config={"Fecha": st.column_config.DateColumn(format="DD/MM/YYYY")})
-    st.caption(f"{len(ots)} OT(s) y {len(fallas)} falla(s), incluyendo los componentes.")
+    st.caption(f"{len(ots)} OT(s), {len(fallas)} falla(s) y {len(paradas)} parada(s) de mantenimiento del registro TNP, "
+               "incluyendo los componentes.")
+    if paradas:
+        from datetime import timedelta
+
+        from database import tnp as T
+        hasta = ui.hoy()
+        desde = hasta - timedelta(days=365)
+        ind = [f for f in T.mtbf_mttr(paradas, st.session_state.get("maquinas", []), desde, hasta, incluir_subarbol=False)]
+        n = sum(f["eventos"] for f in ind)
+        h = sum(f["horas_paro"] for f in ind)
+        if n:
+            horas_anio = 365 * 24
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Paradas de mantenimiento (12 meses)", n)
+            c2.metric("MTTR", f"{h / n:.1f} h", help="Horas de parada / cantidad de paradas (registro TNP, grupo Mantenimiento).")
+            c3.metric("MTBF", f"{(horas_anio - h) / n:.0f} h", help="Horas del período sin parada / cantidad de paradas.")
+
+
+def _paradas_tnp(ids):
+    """Paradas del grupo Mantenimiento del registro TNP en estos nodos (si ya se aplicó sql/13_tnp.sql)."""
+    try:
+        from database import tnp as T
+        from database import tnp_db
+        return [p for p in T.eventos_del_nodo(tnp_db.registro(), set(ids)) if T.es_mantenimiento(p)]
+    except Exception:
+        return []
 
 
 def _tareas(arbol, nodo_id, ids):
@@ -175,7 +207,7 @@ def _tareas(arbol, nodo_id, ids):
 
 
 def _qr(arbol, nodo_id):
-    from views.maquinas import generar_qr_png, _url_base
+    from views.maquinas import _url_base, generar_qr_png
     base = _url_base()
     if not base:
         st.warning("Falta la dirección de la app (APP_BASE_URL en los secrets) para armar el QR.")
