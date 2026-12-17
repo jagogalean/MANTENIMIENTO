@@ -222,6 +222,16 @@ def _qr(arbol, nodo_id):
         st.download_button("Descargar PNG", data=png, file_name=f"QR_{arbol.codigo(nodo_id)}.png", mime="image/png",
                            key=f"arbol_qr_{nodo_id}")
         st.caption("El aviso llega a la bandeja de Avisos QR con este nodo ya elegido.")
+    campo = f"{base}/?activo={arbol.codigo(nodo_id) or nodo_id}"
+    c3, c4 = st.columns([1, 2])
+    png2 = generar_qr_png(campo)
+    c3.image(png2, width=180)
+    with c4:
+        st.markdown("**Ficha de campo del técnico** (con sesión iniciada)")
+        st.code(campo, language=None)
+        st.download_button("Descargar PNG", data=png2, file_name=f"QR_campo_{arbol.codigo(nodo_id)}.png", mime="image/png",
+                           key=f"arbol_qr_campo_{nodo_id}")
+        st.caption("Abre la ficha con las OTs abiertas, las últimas fallas y los repuestos. Etiquetas en lote: Configuración → Acceso móvil.")
 
 
 def _repuestos(arbol, nodo_id, ids, admin):

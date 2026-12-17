@@ -12,6 +12,8 @@ from database.conection import (
     get_ots_cached, get_repuestos_cached, get_maquinas_cached, get_tecnicos_cached, get_terceros_cached,
 )
 from views import ui
+from views import sesion_movil as SM
+from database import campo as C
 from views.inicio import render_inicio
 from views.maquinas import render_maquinas
 from views.fallas import render_fallas
@@ -107,7 +109,47 @@ if ronda_qr_id and not st.session_state.get("forzar_login_admin"):
 if "usuario_actual" not in st.session_state:
     st.session_state.usuario_actual = None
 
+
+
+def _salir():
+    """Cierra la sesión: borra el token del dispositivo (sesión persistente) y vuelve al login."""
+    token = st.session_state.get("sesion_token")
+    if token:
+        try:
+            from database import campo_db as CD
+            CD.cerrar_sesion(token)
+        except Exception as e:
+            logging.getLogger("cmms").warning("No se pudo cerrar la sesión guardada: %s", e)
+    try:
+        logout_usuario()
+    except Exception:
+        pass
+    st.session_state.clear()
+    st.session_state["borrar_cookie"] = True
+    st.session_state["sesion_cerrada"] = True
+    st.rerun()
+
+
+# Sesión guardada en este dispositivo (cookie con token; ver views/sesion_movil.py): no pide login cada vez.
+if not st.session_state.usuario_actual and not st.session_state.get("sesion_cerrada"):
+    _token = SM.token_guardado()
+    if _token:
+        try:
+            from database import campo_db as CD
+            _uid = CD.validar_sesion(_token)
+            _perfil = get_usuario_by_id(_uid) if _uid else None
+        except Exception as _e:
+            logging.getLogger("cmms").warning("No se pudo validar la sesión guardada: %s", _e)
+            _perfil = None
+        if _perfil:
+            st.session_state.usuario_actual = _perfil
+            st.session_state["sesion_token"] = _token
+        else:
+            st.session_state["borrar_cookie"] = True
+
 if not st.session_state.usuario_actual:
+    if st.session_state.pop("borrar_cookie", False):
+        SM.borrar_cookie()
     _, centro, _ = st.columns([1, 1.1, 1])
     with centro:
         st.write("")
@@ -117,6 +159,8 @@ if not st.session_state.usuario_actual:
         with st.form("form_login"):
             email = st.text_input("Email", placeholder="nombre@vitopelparaguay.com")
             password = st.text_input("Contraseña", type="password")
+            recordar = st.checkbox("Mantener la sesión iniciada en este dispositivo", value=True,
+                                   help="No vas a tener que volver a ingresar en este celular o PC. Desmarcalo en equipos compartidos.")
             ingresar = st.form_submit_button("Ingresar", type="primary", use_container_width=True)
 
         if ingresar:
@@ -135,6 +179,18 @@ if not st.session_state.usuario_actual:
                                    "Pedile al coordinador que te cargue en Configuración → Usuarios.")
                     else:
                         st.session_state.usuario_actual = perfil
+                        st.session_state.pop("sesion_cerrada", None)
+                        if recordar:
+                            try:
+                                from database import campo_db as CD
+                                _agente = (st.context.headers or {}).get("User-Agent")
+                                token = CD.crear_sesion(perfil["id"], agente=_agente)
+                            except Exception as e:
+                                logging.getLogger("cmms").warning("No se pudo guardar la sesión: %s", e)
+                                token = None
+                            if token:
+                                st.session_state["sesion_token"] = token
+                                st.session_state["cookie_pendiente"] = token
                         st.rerun()
     st.stop()
 
@@ -144,6 +200,18 @@ if "admin" in roles:
     roles = ["admin"]                                     # el coordinador ya ve todo
 rol = roles[0]
 usuario = {**st.session_state.usuario_actual, "rol": rol}  # cada pantalla recibe el rol que le corresponde (ver _como)
+if _pendiente := st.session_state.pop("cookie_pendiente", None):
+    SM.guardar_cookie(_pendiente)
+
+# Vista de campo (celular): Técnico y Consulta entran directo; el Coordinador la abre con un botón.
+# Un QR de activo u OT (?activo=001A01 · ?ot=OT-2026-0005) siempre la abre para quien puede usarla.
+_USA_CAMPO = C.puede_usar_campo(roles)
+st.session_state.setdefault("vista_campo", C.entra_a_campo(roles))
+if _USA_CAMPO and ("activo" in st.query_params or "ot" in st.query_params):
+    st.session_state["vista_campo"] = True
+if "vista" in st.query_params and st.query_params.get("vista") == "checklist":
+    st.session_state["vista_campo"] = False                # QR de recepción/entrega: pantalla de escritorio
+EN_CAMPO = _USA_CAMPO and st.session_state.get("vista_campo")
 
 # ============================================================
 # DATOS EN MEMORIA DE LA SESIÓN
@@ -182,7 +250,11 @@ def _limpiar_caches():
         cacheada.clear()
 
 
-_faltantes = [c for c in _CARGAS if c not in st.session_state]
+# En la vista de campo solo se lee lo que usa el celular (abre más rápido); el resto se lee al pasar a «Más».
+_CARGAS_CAMPO = ("maquinas", "fallas", "ots", "repuestos", "tecnicos", "planes", "ot_repuestos", "plan_actividades")
+if EN_CAMPO:
+    _TRANSACCIONALES = tuple(c for c in _TRANSACCIONALES if c in _CARGAS_CAMPO)
+_faltantes = [c for c in (_CARGAS_CAMPO if EN_CAMPO else _CARGAS) if c not in st.session_state]
 if _faltantes:
     _cargar(_faltantes)
 elif not _SOLO_PRODUCCION and time.time() - st.session_state.get("datos_cargados_en", 0) > REFRESCO_SEGUNDOS:
@@ -194,7 +266,7 @@ elif not _SOLO_PRODUCCION and time.time() - st.session_state.get("datos_cargados
 # (además, GitHub las procesa cada 10 minutos). Ver database/planillas_entrantes.py.
 try:
     from database import cargas_db
-    if cargas_db.hay_recibidas():
+    if not EN_CAMPO and cargas_db.hay_recibidas():
         with st.spinner("Actualizando las planillas de producción recibidas…"):
             if cargas_db.procesar_recibidas() and not _SOLO_PRODUCCION:
                 _cargar(_TRANSACCIONALES)
@@ -203,6 +275,13 @@ except Exception as _e:
 
 if "config_empresa" not in st.session_state:
     st.session_state.config_empresa = get_configuracion_empresa() or {}
+
+if EN_CAMPO:
+    from views.campo import render_campo
+    _logo = (st.session_state.config_empresa or {}).get("logo_base64")
+    SM.cabecera_movil(_logo)
+    render_campo(usuario, roles, salir=_salir, logo_base64=_logo)
+    st.stop()
 
 
 # ============================================================
@@ -366,6 +445,11 @@ def pagina_asistencia_consulta():
     render_asistencia_consulta(usuario)
 
 
+def pagina_acceso_movil():
+    from views.acceso_movil import render_acceso_movil
+    render_acceso_movil()
+
+
 # Si alguien escaneó el QR de Recepción/Entrega (?maquina_id=X&vista=checklist),
 # esa pantalla se abre directamente.
 desde_qr_checklist = False
@@ -412,6 +496,7 @@ p_produccion = P(pagina_produccion, "Producción (ventas)", ":material/conveyor_
 p_asistencia = P(pagina_asistencia, "Asistencia y horas extras", ":material/schedule:", "asistencia")
 p_tecnicos = P(render_tecnicos, "Técnicos", ":material/engineering:", "tecnicos")
 p_usuarios = P(render_usuarios, "Usuarios", ":material/manage_accounts:", "usuarios")
+p_acceso_movil = P(pagina_acceso_movil, "Acceso móvil", ":material/smartphone:", "acceso-movil")
 
 if rol == "admin":
     paginas = {
@@ -420,7 +505,7 @@ if rol == "admin":
         "Activos": [p_maquinas, p_arbol, p_fallas, p_historial, p_recepcion],
         "Almacén y compras": [p_repuestos, p_compras, p_comparativo, p_terceros],
         "Gestión": [p_presupuesto, p_reportes, p_tnp, p_productividad, p_produccion, p_asistencia],
-        "Configuración": [p_tecnicos, p_usuarios],
+        "Configuración": [p_tecnicos, p_usuarios, p_acceso_movil],
     }
 elif rol == "gerente" and len(roles) == 1:
     paginas = {
@@ -465,6 +550,8 @@ def paginas_de(r, principal):
         lista = [(pagina_asistencia, "Asistencia y horas extras", ":material/schedule:", "asistencia")]
     elif r in ("ventas", "planificacion"):
         lista = [(pagina_produccion, "Producción", ":material/conveyor_belt:", "produccion")]
+    elif r == "consulta":
+        lista = [(pagina_repuestos_consulta, "Stock (consulta)", ":material/inventory_2:", "repuestos-consulta")]
     elif r == "consulta_asistencia":
         lista = [(pagina_asistencia_consulta, "Asistencia (consulta)", ":material/schedule:", "asistencia-consulta")]
     else:
@@ -480,7 +567,7 @@ def paginas_de(r, principal):
     return [P(_como(r, f), titulo, icono, ruta, default=es_inicio(i, ruta)) for i, (f, titulo, icono, ruta) in enumerate(lista)]
 
 
-SECCION_ROL = {"tecnico": "Mi trabajo", "operador": "Fallas", "logistica": "Logística", "asistencia": "Asistencia",
+SECCION_ROL = {"tecnico": "Mi trabajo", "consulta": "Consulta", "operador": "Fallas", "logistica": "Logística", "asistencia": "Asistencia",
                "consulta_asistencia": "Asistencia", "planificacion": "Producción", "ventas": "Producción"}
 
 if paginas is None:
@@ -523,13 +610,18 @@ if st.session_state.pop("ir_a_ots", False) and "ordenes" in MAPA_PAGINAS:
 NOMBRE_ROL = {
     "admin": "Coordinador", "gerente": "Gerencia", "tecnico": "Técnico", "operador": "Operador",
     "logistica": "Logística", "asistencia": "Asistencia", "consulta_asistencia": "Consulta de asistencia",
-    "planificacion": "Coordinador de producción", "ventas": "Ventas",
+    "consulta": "Consulta", "planificacion": "Coordinador de producción", "ventas": "Ventas",
 }
 with st.sidebar:
     if rol == "admin" and st.session_state.maquinas:
         if st.button("Nueva OT", icon=":material/add:", type="primary", use_container_width=True, key="sb_nueva_ot",
                      help="Registrá una falla o un trabajo en segundos, desde cualquier pantalla."):
             dialogo_nueva_ot(usuario)
+    if _USA_CAMPO and st.button("Vista de campo", icon=":material/smartphone:", use_container_width=True, key="sb_campo",
+                                help="Pantalla simple con botones grandes para el celular."):
+        st.session_state["vista_campo"] = True
+        st.session_state["campo_pantalla"] = "inicio"
+        st.rerun()
     st.divider()
     st.markdown(f"**{usuario.get('nombre') or 'Usuario'}**")
     st.caption(" + ".join(NOMBRE_ROL.get(r, r) for r in roles) + " · Mantenimiento Vitopel")
@@ -540,8 +632,6 @@ with st.sidebar:
             _cargar(list(_CARGAS))
             st.rerun()
     if st.button("Cerrar sesión", icon=":material/logout:", use_container_width=True):
-        logout_usuario()
-        st.session_state.clear()
-        st.rerun()
+        _salir()
 
 navegacion.run()

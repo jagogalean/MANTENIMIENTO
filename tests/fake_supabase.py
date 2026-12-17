@@ -752,6 +752,33 @@ def _tnp_accion_crear_ot(db, p_accion_id, p_usuario=None, p_activo_id=None):
     return {"ot_id": ot["id"], "codigo": ot["codigo"]}
 
 
+def _ot_tiempo(db, p_ot_id, p_accion, p_usuario, p_tecnico_id=None, p_momento=None):
+    """Como rpc_ot_tiempo de sql/14_vista_campo.sql (tramos de trabajo por técnico)."""
+    ot = next((o for o in db.tablas["ots"] if o["id"] == p_ot_id), None)
+    if ot is None:
+        raise Exception({"message": "La OT no existe."})
+    momento = p_momento or datetime.now().isoformat()
+    abierto = next((t for t in db.tablas["ot_tiempos"] if t["ot_id"] == p_ot_id and t["usuario"] == p_usuario
+                    and not t.get("fin")), None)
+    if p_accion == "iniciar":
+        if ot.get("estado") == "Completada":
+            raise Exception({"message": "La OT ya está cerrada."})
+        if abierto is None:
+            db.nueva_fila("ot_tiempos", {"ot_id": p_ot_id, "usuario": p_usuario, "tecnico_id": p_tecnico_id,
+                                         "inicio": momento, "fin": None})
+    elif p_accion in ("pausar", "terminar"):
+        if abierto is not None:
+            abierto["fin"] = momento
+    else:
+        raise Exception({"message": "Acción no válida."})
+    cerrados = [t for t in db.tablas["ot_tiempos"] if t["ot_id"] == p_ot_id and t.get("fin")]
+    horas = round(sum((datetime.fromisoformat(t["fin"]) - datetime.fromisoformat(t["inicio"])).total_seconds() / 3600
+                      for t in cerrados), 2)
+    ot["horas_trabajadas"] = horas
+    return {"abierto": any(not t.get("fin") for t in db.tablas["ot_tiempos"] if t["ot_id"] == p_ot_id), "horas": horas,
+            "tramos": len([t for t in db.tablas["ot_tiempos"] if t["ot_id"] == p_ot_id])}
+
+
 RPCS_TNP = {"rpc_tnp_importar": _tnp_importar, "rpc_tnp_guardar_mapeo": _tnp_guardar_mapeo,
             "rpc_tnp_accion_crear_ot": _tnp_accion_crear_ot}
 
@@ -787,6 +814,7 @@ class FakeSupabase:
                      "rpc_crear_nodo": _crear_nodo, "rpc_movimiento_stock": _movimiento_stock, "rpc_ajuste_stock": _ajuste_stock,
                      "rpc_repuestos_parecidos": _parecidos, "rpc_mover_nodo": _mover_nodo, "rpc_baja_nodo": _baja_nodo,
                      "rpc_buscar_fallas_similares": _buscar_fallas_similares,
+                     "rpc_ot_tiempo": _ot_tiempo,
                      **RPCS_PARADAS, **RPCS_TNP}
 
     def nueva_fila(self, tabla, datos):
