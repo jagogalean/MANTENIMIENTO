@@ -42,12 +42,12 @@ def test_programacion_extrusion_se_lee_como_la_planificacion():
     assert datos["pedidos"]["columnas"] == [
         "Cliente", "N°  OC", "KG Solicitado", "Total KG Producido", "Saldo Pendiente a Producir", "KG Entregado al cliente",
         "Saldo Prod. disponible para entrega", "Estado de entrega", "Codigo", "Referencia", "Fecha planificada de inicio",
-        "Fecha planificada de fin", "Fecha de finalización real", "Proceso"]
+        "Fecha planificada de fin", "Fecha de finalización real", "Proceso", "OP", "MAQUINA"]
     assert datos["pedidos"]["filas"] == [{
         "Cliente": "MEGAPACK", "N°  OC": 1744, "KG Solicitado": 2000, "Total KG Producido": 500, "Saldo Pendiente a Producir": None,
         "KG Entregado al cliente": None, "Saldo Prod. disponible para entrega": None, "Estado de entrega": None, "Codigo": "BLB29EibM",
         "Referencia": None, "Fecha planificada de inicio": "2026-11-27T19:00:00", "Fecha planificada de fin": None,
-        "Fecha de finalización real": None, "Proceso": "Pendiente"}]
+        "Fecha de finalización real": None, "Proceso": "Pendiente", "OP": None, "MAQUINA": None}]
     assert "RECETA RFH" not in datos["desarrollos"]["columnas"]
     assert datos["desarrollos"]["columnas"][:2] == ["Cliente", "N°  OC"]
     assert [f["Cliente"] for f in datos["desarrollos"]["filas"]] == ["RAVI"]
