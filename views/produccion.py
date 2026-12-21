@@ -4,7 +4,8 @@ Producción para Ventas: la Planilla de Planificación de la Producción, fácil
 · Ventas (solo mira): una tarjeta corta por pedido (cliente, estado, OC, producto, avance y cuándo termina);
   al tocarla se abre todo el pedido. Fecha estimada con las demoras de planta, entregas por partes y saldos.
 · Coordinador de producción (rol «planificacion») y Coordinador de mantenimiento: además cargan la planilla,
-  registran demoras (mantenimiento / falta de materia prima) y deciden qué se hace con los saldos.
+  cargan las demoras (mantenimiento / falta de materia prima) desde la tarjeta de cada pedido o desde «Demoras»,
+  y deciden qué se hace con los saldos.
 """
 import pandas as pd
 import streamlit as st
@@ -146,6 +147,8 @@ def _ver(usuario=None, puede_cargar=False):
         publicado_en = _local(pub.get("creado_en"))
         st.caption(f"Datos de planta publicados {L.fecha_amigable(publicado_en, ahora)}"
                    + (f" por {pub['cargado_por']}" if pub.get("cargado_por") else "") + ".")
+        if st.session_state.get("prod_dem_flash"):
+            st.success(st.session_state.pop("prod_dem_flash"))
         demoras, saldos, parametros = db.demoras(), db.saldos(), db.parametros()
         _aviso_demoras(demoras, ahora)
         hojas = {h: pub.get(h) or {"columnas": [], "filas": []} for h in L.HOJAS}
@@ -253,8 +256,17 @@ def _tarjeta(fila, r, columnas, ahora, key, usuario=None, puede_cargar=False):
             st.markdown(linea)
         if etiquetas := _alertas(r):
             st.markdown(" ".join(f":{c}-badge[{ui.texto_md(t)}]" for c, t in etiquetas))
-        if st.button("Ver todo el pedido", key=f"prod_ver_{key}", type="tertiary", icon=":material/open_in_full:",
-                     use_container_width=True):
+        if puede_cargar and r["estado"] != L.TERMINADO:
+            c1, c2 = st.columns(2)
+            ver = c1.button("Ver todo el pedido", key=f"prod_ver_{key}", type="tertiary", icon=":material/open_in_full:",
+                            use_container_width=True)
+            if c2.button("Cargar demora", key=f"prod_dem_btn_{key}", type="tertiary", icon=":material/timer:",
+                         use_container_width=True):
+                dialogo_demora(r, usuario)
+        else:
+            ver = st.button("Ver todo el pedido", key=f"prod_ver_{key}", type="tertiary", icon=":material/open_in_full:",
+                            use_container_width=True)
+        if ver:
             dialogo_pedido(fila, r, columnas, usuario, puede_cargar)
 
 
@@ -287,6 +299,10 @@ def detalle_pedido(fila, r, columnas, ahora, usuario=None, puede_cargar=False):
         for d in a["demoras"]:
             st.caption(f"{d.get('maquina')} · {DM.CAUSAS.get(d.get('causa'))} desde {L.fecha_amigable(DM._dt(d.get('inicio')), ahora)}"
                        + (" (sigue)" if d["abierta"] else "") + (f" · {d.get('nota')}" if d.get("nota") else ""))
+            if puede_cargar and d["abierta"] and d.get("id") is not None and \
+                    st.button("Terminó: volvió a producir", key=f"prod_det_fin_{d['id']}_{r['clave']}", type="secondary"):
+                db.cerrar_demora(d["id"], (usuario or {}).get("nombre") or "")
+                st.rerun()
         if a["riesgo"]:
             st.error("Con esta demora no llega a la fecha comprometida con el cliente.")
     st.markdown("**Kilos**")
@@ -391,55 +407,7 @@ def _demoras(usuario):
     with st.container(border=True):
         st.subheader("Registrar una demora")
         n = st.session_state.get("prod_dem_n", 0)
-        k = f"prod_dem_{n}"
-        c1, c2 = st.columns(2)
-        maquina = c1.selectbox("Máquina", maquinas + ["Otra…"], key=f"{k}_maq") if maquinas else "Otra…"
-        if maquina == "Otra…":
-            maquina = c1.text_input("Nombre de la máquina (como en la planilla)", key=f"{k}_maq_txt", placeholder="RFH9")
-        tipo = c2.selectbox("Motivo", tipos, format_func=lambda t: f"{t['nombre']} ({DM.texto_horas(t['horas'])})", key=f"{k}_tipo")
-        c1, c2, c3 = st.columns(3)
-        dias = c1.number_input("Demora estimada (días)", min_value=0.0, step=0.5, value=round(float(tipo["horas"]) / 24, 2),
-                               key=f"{k}_dias_{tipo['id']}", help="8 horas = 0,33 días. Se puede corregir.")
-        desde_f = c2.date_input("Desde el día", value=ahora.date(), key=f"{k}_fecha", format="DD/MM/YYYY")
-        desde_h = c3.time_input("Hora", value=ahora.time().replace(second=0, microsecond=0), key=f"{k}_hora", step=900)
-        de_maquina = [r for r in pendientes if maquina and r.get("maquina")
-                      and DM.norm_maquina(r["maquina"]) == DM.norm_maquina(maquina)]
-        opciones = [None] + [r["clave"] for r in de_maquina]
-        textos = {r["clave"]: f"{r['cliente']} · OC {r['oc'] or '—'} · {r['codigo'] or ''}" for r in de_maquina}
-        pedido = st.selectbox("¿Afecta a toda la máquina o a un pedido?", opciones, key=f"{k}_ped",
-                              format_func=lambda c: "Toda la máquina (todos sus pedidos pendientes)" if c is None else textos[c])
-        ot_id = None
-        ots = [o for o in st.session_state.get("ots") or [] if o.get("maquina_parada") and o.get("estado") != "Completada"]
-        if tipo["causa"] == "mantenimiento" and ots:
-            ot_id = st.selectbox("OT de mantenimiento (opcional)", [None] + [o["id"] for o in ots], key=f"{k}_ot",
-                                 format_func=lambda i: "Sin vincular" if i is None else
-                                 next(f"{o['codigo']} · {str(o.get('descripcion') or '')[:60]}" for o in ots if o["id"] == i))
-        nota = st.text_input("Nota (opcional)", key=f"{k}_nota", placeholder="Ej.: rodamiento del arrastre, viene de Alemania")
-        horas = float(dias) * 24
-        from datetime import datetime as _dt
-        inicio = _dt.combine(desde_f, desde_h)
-        if maquina and horas > 0:
-            simulada = {"maquina": maquina, "causa": tipo["causa"], "horas_estimadas": horas, "inicio": inicio.isoformat(),
-                        "pedido": pedido}
-            afectados = [(r, DM.ajuste(r, [simulada], publicado_en, ahora)) for r in pendientes]
-            afectados = [(r, a) for r, a in afectados if a]
-            if afectados:
-                st.caption(f"Corre {len(afectados)} pedido(s) {DM.texto_horas(horas)}:")
-                for r, a in afectados[:8]:
-                    st.caption(f"· {r['cliente']} OC {r['oc'] or '—'}: {L.fecha_amigable(r['fin'], ahora)} → "
-                               f"{L.fecha_amigable(a['fin_estimado'], ahora)}" + (" ⚠ pasa la fecha comprometida" if a["riesgo"] else ""))
-            else:
-                st.caption("No hay pedidos pendientes de esa máquina en la planilla publicada.")
-        if st.button("Registrar demora", type="primary", key=f"{k}_ok", disabled=not (maquina and horas > 0)):
-            try:
-                db.crear_demora(maquina, tipo, horas, (usuario or {}).get("nombre") or "", inicio=inicio, pedido=pedido,
-                                ot_id=ot_id, nota=nota)
-            except db.ErrorProduccion as e:
-                st.error(str(e))
-                return
-            st.session_state["prod_dem_n"] = n + 1
-            st.session_state["prod_dem_flash"] = f"Demora registrada en {maquina}. Ventas ya ve la fecha corrida."
-            st.rerun()
+        _formulario_demora(usuario, f"prod_dem_{n}", tipos, maquinas, pendientes, publicado_en, ahora)
 
     todas = db.demoras()
     abiertas = [d for d in todas if not d.get("fin")]
@@ -454,6 +422,87 @@ def _demoras(usuario):
             for d in cerradas[:40]:
                 _fila_demora(d, ahora, usuario, abierta=False)
     _configuracion()
+
+
+def _formulario_demora(usuario, k, tipos, maquinas, pendientes, publicado_en, ahora, pedido_fijo=None):
+    """Formulario de demora. pedido_fijo: el resumen del pedido cuando se carga desde su tarjeta."""
+    from datetime import datetime as _dt
+    c1, c2 = st.columns(2)
+    if pedido_fijo is not None:
+        maquina = pedido_fijo.get("maquina")
+        if maquina:
+            c1.markdown(f":gray[Máquina]  \n**{ui.texto_md(maquina)}**")
+        else:
+            maquina = c1.text_input("Máquina (la planilla no la trae)", key=f"{k}_maq_txt", placeholder="RFH9")
+    else:
+        maquina = c1.selectbox("Máquina", maquinas + ["Otra…"], key=f"{k}_maq") if maquinas else "Otra…"
+        if maquina == "Otra…":
+            maquina = c1.text_input("Nombre de la máquina (como en la planilla)", key=f"{k}_maq_txt", placeholder="RFH9")
+    tipo = c2.selectbox("Motivo", tipos, format_func=lambda t: f"{t['nombre']} ({DM.texto_horas(t['horas'])})", key=f"{k}_tipo")
+    c1, c2, c3 = st.columns(3)
+    dias = c1.number_input("Demora estimada (días)", min_value=0.0, step=0.5, value=round(float(tipo["horas"]) / 24, 2),
+                           key=f"{k}_dias_{tipo['id']}", help="8 horas = 0,33 días. Se puede corregir.")
+    desde_f = c2.date_input("Desde el día", value=ahora.date(), key=f"{k}_fecha", format="DD/MM/YYYY")
+    desde_h = c3.time_input("Hora", value=ahora.time().replace(second=0, microsecond=0), key=f"{k}_hora", step=900)
+    if pedido_fijo is not None:
+        alcance = st.radio("¿A qué afecta?", ["Solo este pedido", "Toda la máquina (todos sus pedidos pendientes)"],
+                           key=f"{k}_alcance", horizontal=True) if pedido_fijo.get("maquina") else "Solo este pedido"
+        pedido = pedido_fijo["clave"] if alcance == "Solo este pedido" else None
+    else:
+        de_maquina = [r for r in pendientes if maquina and r.get("maquina")
+                      and DM.norm_maquina(r["maquina"]) == DM.norm_maquina(maquina)]
+        opciones = [None] + [r["clave"] for r in de_maquina]
+        textos = {r["clave"]: f"{r['cliente']} · OC {r['oc'] or '—'} · {r['codigo'] or ''}" for r in de_maquina}
+        pedido = st.selectbox("¿Afecta a toda la máquina o a un pedido?", opciones, key=f"{k}_ped",
+                              format_func=lambda c: "Toda la máquina (todos sus pedidos pendientes)" if c is None else textos[c])
+    ot_id = None
+    ots = [o for o in st.session_state.get("ots") or [] if o.get("maquina_parada") and o.get("estado") != "Completada"]
+    if tipo["causa"] == "mantenimiento" and ots:
+        ot_id = st.selectbox("OT de mantenimiento (opcional)", [None] + [o["id"] for o in ots], key=f"{k}_ot",
+                             format_func=lambda i: "Sin vincular" if i is None else
+                             next(f"{o['codigo']} · {str(o.get('descripcion') or '')[:60]}" for o in ots if o["id"] == i))
+    nota = st.text_input("Nota (opcional)", key=f"{k}_nota", placeholder="Ej.: rodamiento del arrastre, viene de Alemania")
+    horas = float(dias) * 24
+    inicio = _dt.combine(desde_f, desde_h)
+    if (maquina or pedido) and horas > 0:
+        simulada = {"maquina": maquina or "", "causa": tipo["causa"], "horas_estimadas": horas, "inicio": inicio.isoformat(),
+                    "pedido": pedido}
+        afectados = [(r, DM.ajuste(r, [simulada], publicado_en, ahora)) for r in pendientes]
+        afectados = [(r, a) for r, a in afectados if a]
+        if afectados:
+            st.caption(f"Corre {len(afectados)} pedido(s) {DM.texto_horas(horas)}:")
+            for r, a in afectados[:8]:
+                st.caption(f"· {r['cliente']} OC {r['oc'] or '—'}: {L.fecha_amigable(r['fin'], ahora)} → "
+                           f"{L.fecha_amigable(a['fin_estimado'], ahora)}" + (" ⚠ pasa la fecha comprometida" if a["riesgo"] else ""))
+        else:
+            st.caption("No corre ningún pedido pendiente de la planilla publicada.")
+    if st.button("Registrar demora", type="primary", key=f"{k}_ok", disabled=not (maquina and horas > 0)):
+        try:
+            db.crear_demora(maquina, tipo, horas, (usuario or {}).get("nombre") or "", inicio=inicio, pedido=pedido,
+                            ot_id=ot_id, nota=nota)
+        except db.ErrorProduccion as e:
+            st.error(str(e))
+            return
+        st.session_state["prod_dem_n"] = st.session_state.get("prod_dem_n", 0) + 1
+        st.session_state["prod_dem_flash"] = f"Demora registrada en {maquina}. Ventas ya ve la fecha corrida."
+        st.rerun()
+
+
+@st.dialog("Cargar demora", width="large")
+def dialogo_demora(r, usuario):
+    formulario_demora_pedido(r, usuario)
+
+
+def formulario_demora_pedido(r, usuario):
+    ahora = ui.ahora()
+    tipos = db.tipos_demora()
+    if not tipos:
+        st.error("Falta aplicar sql/15_produccion_demoras.sql en Supabase.")
+        return
+    st.markdown(f"**{ui.texto_md(r['cliente'])}** · OC {ui.texto_md(r['oc'] or '—')} · {ui.texto_md(r['codigo'] or '')}")
+    maquinas, pendientes, publicado_en = _maquinas_y_pedidos(ahora)
+    _formulario_demora(usuario, f"prod_dem_ped_{st.session_state.get('prod_dem_n', 0)}", tipos, maquinas, pendientes,
+                       publicado_en, ahora, pedido_fijo=r)
 
 
 def _fila_demora(d, ahora, usuario, abierta):

@@ -148,7 +148,7 @@ def test_tarjeta_corta_para_ventas_con_demora():
     assert "Saldo Pendiente a Producir" not in textos                     # el detalle completo no está en la tarjeta
     assert any(b.label == "Ver todo el pedido" for b in at.button)
     assert any("RFH9" in e.value for e in at.error)                       # aviso de máquina demorada
-    assert not any(b.label == "Registrar demora" for b in at.button)     # Ventas no carga demoras
+    assert not any(b.label in ("Registrar demora", "Cargar demora") for b in at.button)    # Ventas no carga demoras
 
 
 def test_detalle_del_pedido_y_decision_del_saldo():
@@ -200,3 +200,38 @@ def test_planificacion_registra_y_cierra_una_demora():
     next(b for b in at.button if b.label == "Terminó: volvió a producir").click()
     at.run()
     assert DB.tablas["demoras_produccion"][0]["fin"]
+
+
+def test_cargar_demora_desde_la_tarjeta_del_pedido():
+    _publicar(_fila(), _fila(OP=1802, **{"N°  OC": 1745}))
+    at = _app(PLANIF)
+    at.run()
+    assert not at.exception, at.exception
+    assert sum(b.label == "Cargar demora" for b in at.button) == 2
+
+    def app(fila):
+        from database import produccion_logica as L
+        from tests.test_produccion_demoras import COLUMNAS
+        from views import produccion as V
+        from views import ui
+        r = L.resumen_fila(fila, COLUMNAS, ui.ahora())
+        V.formulario_demora_pedido(r, {"nombre": "Javier"})
+
+    at = AppTest.from_function(app, args=(_fila(),), default_timeout=60)
+    for k, v in SECRETS.items():
+        at.secrets[k] = v
+    at.run()
+    assert not at.exception, at.exception
+    k = "prod_dem_ped_0"
+    at.selectbox(key=f"{k}_tipo").set_value(DB.tablas["tipos_demora"][3])            # falta de materia prima
+    at.run()
+    assert any("Corre 1 pedido(s) 5 días" in c.value for c in at.caption)           # solo este pedido
+    at.radio(key=f"{k}_alcance").set_value("Toda la máquina (todos sus pedidos pendientes)")
+    at.run()
+    assert any("Corre 2 pedido(s) 5 días" in c.value for c in at.caption)
+    at.radio(key=f"{k}_alcance").set_value("Solo este pedido")
+    at.run()
+    next(b for b in at.button if b.label == "Registrar demora").click()
+    at.run()
+    d = DB.tablas["demoras_produccion"][0]
+    assert d["pedido"] == "op:1801" and d["causa"] == "materia_prima" and d["horas_estimadas"] == 120 and d["creado_por"] == "Javier"
