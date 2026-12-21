@@ -21,9 +21,9 @@ HOJAS = {"pedidos": "Pedidos", "desarrollos": "Desarrollos"}
 HOJAS_ALTERNATIVAS = {"pedidos": "pedido", "desarrollos": "desarrollos comerciales"}
 COLUMNAS_PLANIFICACION = {
     "pedidos": ["cliente", "oc", "solicitado", "producido", "pendiente", "entregado", "disponible", "estado_entrega",
-                "codigo", "referencia", "inicio", "fin", "fin_real", "proceso"],
+                "codigo", "referencia", "comprometida", "inicio", "fin", "fin_real", "proceso", "fecha_envio", "op", "maquina"],
     "desarrollos": ["cliente", "oc", "solicitado", "producido", "pendiente", "entregado", "disponible", "proceso",
-                    "codigo", "referencia", "inicio", "fin", "fin_real"],
+                    "codigo", "referencia", "comprometida", "inicio", "fin", "fin_real", "fecha_envio", "op", "maquina"],
 }
 
 
@@ -51,6 +51,10 @@ CLAVES = {
     "fin": lambda n: n.startswith("fecha planificada de fin"),
     "fin_real": lambda n: n.startswith("fecha de finalizacion real"),
     "proceso": lambda n: n == "proceso",
+    "comprometida": lambda n: n.startswith("fecha comprometida"),
+    "fecha_envio": lambda n: n.startswith("fecha de envio") or n.startswith("fecha de salida del camion"),
+    "op": lambda n: n in ("op", "n op", "op n", "nro op"),
+    "maquina": lambda n: n == "maquina",
 }
 
 
@@ -173,9 +177,26 @@ def resumen_fila(fila, columnas, ahora):
         estado = SIN_FECHA
     # siempre float entre 0.0 y 1.0: st.progress toma un ENTERO como porcentaje (1 = 1 %), por eso antes «100 %» se veía casi vacío
     avance = float(min(producido / solicitado, 1.0)) if solicitado else (1.0 if estado == TERMINADO else 0.0)
+    entregado = _num(g("entregado")) or 0
     return {"cliente": g("cliente"), "oc": g("oc"), "codigo": g("codigo"), "referencia": g("referencia"),
             "solicitado": solicitado, "producido": producido, "disponible": disponible, "estado": estado,
-            "avance": avance, "inicio": inicio, "fin": fin}
+            "avance": avance, "inicio": inicio, "fin": fin,
+            "entregado": entregado, "pendiente": max(solicitado - producido, 0) if solicitado else 0,
+            "fin_real": a_datetime(g("fin_real")), "comprometida": a_datetime(g("comprometida")),
+            "fecha_envio": a_datetime(g("fecha_envio")), "estado_entrega": g("estado_entrega"),
+            "maquina": (str(g("maquina")).strip() or None) if g("maquina") not in (None, "") else None,
+            "op": g("op"), "clave": clave_pedido(g("op"), g("oc"), g("codigo"), g("cliente"))}
+
+
+def clave_pedido(op, oc, codigo, cliente):
+    """Identifica el pedido entre publicaciones: la OP si hay; si no, OC + código (+ cliente)."""
+    def t(v):
+        if isinstance(v, float) and v.is_integer():
+            v = int(v)
+        return normalizar(v).replace(" ", "")
+    if t(op):
+        return f"op:{t(op)}"
+    return f"oc:{t(oc)}|{t(codigo)}|{t(cliente)}"
 
 
 def es_columna(columna, clave, columnas):
