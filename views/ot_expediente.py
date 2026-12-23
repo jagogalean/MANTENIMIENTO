@@ -688,6 +688,31 @@ def _tab_datos(ot, usuario, maquina):
                     _flash(f"{ot.get('codigo')} eliminada.")
 
 
+def form_horario_parada(ot, usuario, ahora, key):
+    """Parada que no se cargó en el momento: desde (día y hora) – hasta (día y hora), o «sigue parada»."""
+    ini = ui.a_datetime(ot.get("fecha_inicio_parada")) or (ahora - timedelta(hours=1))
+    fin = ui.a_datetime(ot.get("fecha_fin_parada")) or ahora
+    st.caption("Para cuando no se pudo marcar en el momento. Reemplaza el horario de parada de esta OT.")
+    c1, c2 = st.columns(2)
+    d_ini = c1.date_input("Desde (día)", value=ini.date(), max_value=ahora.date(), format="DD/MM/YYYY", key=f"{key}_di")
+    h_ini = c2.time_input("Hora", value=ini.time().replace(second=0, microsecond=0), step=300, key=f"{key}_hi")
+    sigue = st.checkbox("Sigue parada", value=False, key=f"{key}_sigue", disabled=not E.esta_abierta(ot))
+    desde, hasta = datetime.combine(d_ini, h_ini), None
+    if not sigue:
+        c3, c4 = st.columns(2)
+        d_fin = c3.date_input("Hasta (día)", value=fin.date(), max_value=ahora.date(), format="DD/MM/YYYY", key=f"{key}_df")
+        h_fin = c4.time_input("Hora ", value=fin.time().replace(second=0, microsecond=0), step=300, key=f"{key}_hf")
+        hasta = datetime.combine(d_fin, h_fin)
+        if hasta > desde:
+            st.markdown(f"**{(hasta - desde).total_seconds() / 3600:.1f} h de parada**")
+    if st.button("Guardar horario", type="primary", key=f"{key}_ok"):
+        ok, msg = S.cargar_horario_parada(ot, desde, hasta, usuario)
+        if ok:
+            _flash(msg)
+        else:
+            st.error(msg)
+
+
 def _costos(ot, maquina, tecnicos):
     """Costos de la OT. La parada se toma de las fechas reales; se pueden corregir a mano."""
     oid = ot["id"]
@@ -980,6 +1005,11 @@ def render_expediente(ot, usuario):
             costo = horas * float(maquina.get("costo_hora_parada") or 0)
             st.markdown(f":red[**Parada hace {horas:.0f} h**]" + (f"  \n:gray[≈ {ui.formato_gs(costo)} de lucro cesante]"
                                                                   if costo else ""))
+        elif float(ot.get("horas_paro") or 0):
+            st.caption(f"Estuvo parada {float(ot['horas_paro']):.1f} h")
+        if not lectura:
+            with st.popover("Cargar / corregir horario de parada", icon=":material/schedule:"):
+                form_horario_parada(ot, usuario, ahora, f"exp_hpar_{oid}")
     with c_espera:
         if ot.get("esperando_a") and E.esta_abierta(ot):
             dias = E.dias_en_etapa(ot, ahora)

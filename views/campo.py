@@ -9,7 +9,7 @@ No importa pandas, plotly, reportlab ni openpyxl: abre rápido en el celular.
 Pantallas: inicio · ots · ot (trabajar) · cerrar · activo (ficha) · repuesto · stock · nueva · parada.
 """
 import base64
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import streamlit as st
 
@@ -323,8 +323,37 @@ def _pantalla_ot(usuario, roles):
             dialogo_diferir("ot", oid, S.descripcion_sin_marca(ot), ot.get("maquina_id"), usuario)
 
 
-def _hora(key, valor):
-    return st.time_input("Hora", value=valor.time().replace(second=0, microsecond=0), key=key, step=300)
+def _momento(key, valor, etiqueta="Día"):
+    """Día y hora (para paradas que empezaron otro día). Devuelve datetime."""
+    c1, c2 = st.columns(2)
+    dia = c1.date_input(etiqueta, value=valor.date(), max_value=ui.hoy(), format="DD/MM/YYYY", key=f"{key}_d")
+    hora = c2.time_input("Hora", value=valor.time().replace(second=0, microsecond=0), key=f"{key}_h", step=300)
+    return datetime.combine(dia, hora)
+
+
+def _guardar_horario(ot, inicio, fin, usuario):
+    ok, msg = S.cargar_horario_parada(ot, inicio, fin, usuario)
+    if not ok:
+        st.error(msg)
+        return
+    _flash(msg)
+    st.rerun()
+
+
+def _form_desde_hasta(ot, usuario, ahora, key, inicio=None):
+    """Parada que no se pudo cargar en el momento: desde (día y hora) – hasta (día y hora)."""
+    inicio = inicio or (ahora - timedelta(hours=1))
+    st.markdown("**Desde**")
+    desde = _momento(f"{key}_ini", inicio, "Día de inicio")
+    sigue = st.checkbox("Sigue parada", key=f"{key}_sigue")
+    hasta = None
+    if not sigue:
+        st.markdown("**Hasta**")
+        hasta = _momento(f"{key}_fin", ahora, "Día de fin")
+        if hasta > desde:
+            st.caption(f"{(hasta - desde).total_seconds() / 3600:.1f} h de parada")
+    if st.button("Guardar", key=f"{key}_ok", type="primary", use_container_width=True):
+        _guardar_horario(ot, desde, hasta, usuario)
 
 
 def _bloque_parada(ot, usuario, ahora):
@@ -339,12 +368,8 @@ def _bloque_parada(ot, usuario, ahora):
                 S.cambiar_parada(ot, False, usuario)
                 _flash("Parada cerrada.")
                 st.rerun()
-            with c2.popover("Otra hora", use_container_width=True):
-                h = _hora(f"campo_pfin_h_{oid}", ahora)
-                if st.button("Guardar", key=f"campo_pfin_ok_{oid}"):
-                    S.cambiar_parada(ot, False, usuario, momento=datetime.combine(ahora.date(), h))
-                    _flash("Parada cerrada.")
-                    st.rerun()
+            with c2.popover("Otro horario", use_container_width=True):
+                _form_desde_hasta(ot, usuario, ahora, f"campo_pfin_{oid}", inicio=inicio)
         else:
             previas = float(ot.get("horas_paro") or 0)
             st.markdown("**¿La máquina está parada?**" + (f"  \n:gray[Estuvo parada {previas:.1f} h]" if previas else ""))
@@ -352,11 +377,10 @@ def _bloque_parada(ot, usuario, ahora):
             if c1.button("Sí, desde ahora", key=f"campo_pini_{oid}", use_container_width=True):
                 S.cambiar_parada(ot, True, usuario)
                 st.rerun()
-            with c2.popover("Sí, desde otra hora", use_container_width=True):
-                h = _hora(f"campo_pini_h_{oid}", ahora)
-                if st.button("Guardar", key=f"campo_pini_ok_{oid}"):
-                    S.cambiar_parada(ot, True, usuario, momento=datetime.combine(ahora.date(), h))
-                    st.rerun()
+            with c2.popover("Ya paró: cargar horario" if not previas else "Corregir horario",
+                            use_container_width=True):
+                ini = E._dt(ot.get("fecha_inicio_parada")) if previas else None
+                _form_desde_hasta(ot, usuario, ahora, f"campo_pini_{oid}", inicio=ini)
 
 
 def _bloque_trabajo(ot, usuario, ahora):
@@ -608,21 +632,34 @@ def _pantalla_cerrar(usuario):
             st.caption("Sin repuestos del almacén.")
         st.markdown(f"Horas de trabajo: **{res['horas']:.2f} h** · Máquina parada: **{res['horas_parada']:.2f} h**"
                     + (" (sigue parada)" if res["parada_corriendo"] else ""))
-    fin_parada = st.checkbox("La máquina ya volvió a andar (cerrar la parada ahora)", value=True,
-                             key=f"campo_cierre_parada_{ot['id']}") if res["parada_corriendo"] else False
+    fin_parada, fin_momento = False, None
+    if res["parada_corriendo"]:
+        cuando = st.radio("¿Cuándo volvió a andar la máquina?", ["Ahora", "Otro día u hora", "Sigue parada"],
+                          horizontal=True, key=f"campo_cierre_parada_{ot['id']}")
+        fin_parada = cuando != "Sigue parada"
+        if cuando == "Otro día u hora":
+            fin_momento = _momento(f"campo_cierre_pfin_{ot['id']}", ahora, "Volvió a andar el día")
     datos = campos_cierre(ot, f"campo_cierre_{ot['id']}")
     if st.button("Cerrar la OT", type="primary", use_container_width=True, key=f"campo_cierre_ok_{ot['id']}"):
         pendientes = faltan(ot, datos)
         if pendientes:
             st.error(F.mensaje_faltan(pendientes))
             return
+        if fin_momento is not None:
+            error = S.validar_horario_parada(E._dt(ot.get("fecha_inicio_parada") or ot.get("fecha_inicio")), fin_momento)
+            if error:
+                st.error(error)
+                return
         try:
             CD.tiempo(ot["id"], "terminar", _nombre(usuario), usuario.get("tecnico_id"))
             horas = C.horas_tramos(CD.tramos(ot["id"]), ui.ahora()) or None
         except CD.ErrorCampo:
             horas = None
         if fin_parada:
-            S.cambiar_parada(ot, False, usuario)
+            if fin_momento is not None:
+                S.cambiar_parada(ot, False, usuario, momento=fin_momento)
+            else:
+                S.cambiar_parada(ot, False, usuario)
             ot = _ot(ot["id"]) or ot
         ok, msg = S.cerrar_trabajo(ot, usuario, datos.get("trabajo_realizado"), causa=datos.get("causa"), horas=horas,
                                    sintoma=datos.get("sintoma"), modo_falla_id=datos.get("modo_falla_id"),
@@ -777,7 +814,7 @@ def _pantalla_nueva(usuario):
     desde = None
     if parada:
         ahora = ui.ahora()
-        desde = st.time_input("Parada desde", value=ahora.time().replace(second=0, microsecond=0), key=f"{k}_desde", step=300)
+        desde = _momento(f"{k}_desde", ahora, "Parada desde (día)")
     fotos = st.file_uploader("Fotos (hasta 3)", type=["jpg", "jpeg", "png", "webp", "heic"], accept_multiple_files=True,
                              key=f"{k}_fotos")
     if st.button("Crear y empezar", type="primary", use_container_width=True, key=f"{k}_ok"):
@@ -794,7 +831,7 @@ def _pantalla_nueva(usuario):
             return
         ot = next((o for o in _ses("ots") if o.get("codigo") == codigo_ot), None)
         if ot and parada and desde:
-            momento = datetime.combine(ui.hoy(), desde)
+            momento = desde
             if momento < ui.ahora():
                 from database.conection import update_ot
                 update_ot(ot["id"], {"fecha_inicio_parada": momento.isoformat()})

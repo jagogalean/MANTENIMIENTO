@@ -396,3 +396,27 @@ def test_preventivos_del_plan_en_la_parada_y_el_plan_avanza_al_cerrar():
     plan = next(p for p in DB.tablas["planes_preventivos"] if p["id"] == vence["id"])
     assert plan["proxima_ejecucion"] == "2027-03-10" and plan["ultima_ejecucion"] == "2027-02-03"
     assert any(e.get("plan_id") == vence["id"] for e in DB.tablas["plan_ejecuciones"])
+
+
+def test_ot_en_la_compu_carga_horario_de_parada_de_ayer_a_hoy():
+    from datetime import timedelta
+
+    from views import ui
+    _, _, ot = _planta()
+    fin = ui.ahora().replace(second=0, microsecond=0) - timedelta(hours=1)
+    inicio = fin - timedelta(hours=20)
+    at = _pantalla(_app_expediente, ADMIN, ot["id"])
+    assert not at.exception, at.exception
+    k = f"exp_hpar_{ot['id']}"
+    at.date_input(key=f"{k}_di").set_value(inicio.date())
+    at.time_input(key=f"{k}_hi").set_value(inicio.time())
+    at.date_input(key=f"{k}_df").set_value(fin.date())
+    at.time_input(key=f"{k}_hf").set_value(fin.time())
+    at.run()
+    assert any("20.0 h de parada" in m.value for m in at.markdown)
+    next(b for b in at.button if b.key == f"{k}_ok").click()
+    at.run()
+    assert not at.exception, at.exception
+    guardada = next(o for o in DB.tablas["ots"] if o["id"] == ot["id"])
+    assert guardada["horas_paro"] == 20 and not guardada["maquina_parada"]
+    assert guardada["fecha_fin_parada"] == fin.isoformat()
