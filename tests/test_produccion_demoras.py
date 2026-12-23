@@ -25,6 +25,15 @@ def _fila(**k):
     return {c: None for c in COLUMNAS} | base | k
 
 
+def _fila_vigente(**k):
+    """Pedido que todavía no terminó según el reloj real (las pantallas usan ui.ahora())."""
+    from datetime import timedelta
+    hoy = datetime.now().replace(hour=6, minute=0, second=0, microsecond=0)
+    return _fila(**{"Fecha planificada de inicio": hoy.isoformat(),
+                    "Fecha planificada de fin": (hoy + timedelta(days=2)).isoformat(),
+                    "Fecha comprometida de entrega": (hoy + timedelta(days=4)).isoformat()} | k)
+
+
 def _r(**k):
     return L.resumen_fila(_fila(**k), COLUMNAS, AHORA)
 
@@ -181,7 +190,7 @@ def test_detalle_del_pedido_y_decision_del_saldo():
 
 
 def test_planificacion_registra_y_cierra_una_demora():
-    _publicar(_fila())
+    _publicar(_fila_vigente())
     at = _app(PLANIF)
     at.run()
     at.segmented_control(key="prod_modo").set_value("Demoras")
@@ -203,7 +212,7 @@ def test_planificacion_registra_y_cierra_una_demora():
 
 
 def test_cargar_demora_desde_la_tarjeta_del_pedido():
-    _publicar(_fila(), _fila(OP=1802, **{"N°  OC": 1745}))
+    _publicar(_fila_vigente(), _fila_vigente(OP=1802, **{"N°  OC": 1745}))
     at = _app(PLANIF)
     at.run()
     assert not at.exception, at.exception
@@ -217,7 +226,7 @@ def test_cargar_demora_desde_la_tarjeta_del_pedido():
         r = L.resumen_fila(fila, COLUMNAS, ui.ahora())
         V.formulario_demora_pedido(r, {"nombre": "Javier"})
 
-    at = AppTest.from_function(app, args=(_fila(),), default_timeout=60)
+    at = AppTest.from_function(app, args=(_fila_vigente(),), default_timeout=60)
     for k, v in SECRETS.items():
         at.secrets[k] = v
     at.run()

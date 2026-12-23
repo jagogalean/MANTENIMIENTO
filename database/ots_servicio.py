@@ -410,6 +410,46 @@ def cambiar_parada(ot, parada, usuario, momento=None):
     refrescar_ots()
 
 
+def validar_horario_parada(inicio, fin, ahora=None):
+    """Error en texto si el horario de parada no sirve; None si está bien. fin=None: sigue parada."""
+    ahora = ahora or _ahora()
+    if inicio is None:
+        return "Falta el inicio de la parada."
+    if inicio > ahora + timedelta(minutes=5):
+        return "El inicio de la parada no puede ser en el futuro."
+    if fin is not None:
+        if fin <= inicio:
+            return "El fin de la parada tiene que ser después del inicio."
+        if fin > ahora + timedelta(minutes=5):
+            return "El fin de la parada no puede ser en el futuro."
+    return None
+
+
+def cargar_horario_parada(ot, inicio, fin, usuario):
+    """Carga o corrige la parada de máquina con su horario real (desde – hasta).
+
+    Sirve cuando no se pudo marcar en el momento: p. ej. empezó ayer y terminó hoy a las 10.
+    fin=None deja la máquina parada desde «inicio». Reemplaza las horas de parada anteriores de la OT.
+    Devuelve (ok, mensaje)."""
+    error = validar_horario_parada(inicio, fin)
+    if error:
+        return False, error
+    if fin is None:
+        patch = {"maquina_parada": True, "fecha_inicio_parada": inicio.isoformat(), "fecha_fin_parada": None,
+                 "horas_paro": 0}
+        texto = f"Máquina parada desde el {inicio:%d/%m %H:%M} (cargado a mano)."
+    else:
+        horas = round((fin - inicio).total_seconds() / 3600, 2)
+        patch = {"maquina_parada": False, "fecha_inicio_parada": inicio.isoformat(),
+                 "fecha_fin_parada": fin.isoformat(), "horas_paro": horas}
+        texto = (f"Parada cargada a mano: del {inicio:%d/%m %H:%M} al {fin:%d/%m %H:%M} "
+                 f"({horas:.1f} h de parada).")
+    update_ot(ot["id"], patch)
+    registrar_evento(ot["id"], "sistema", texto, usuario, etapa=E.etapa_de(ot))
+    refrescar_ots()
+    return True, texto
+
+
 def actualizar_espera(ot, usuario, esperando_a, fecha_prometida):
     patch = {"esperando_a": (esperando_a or "").strip() or None,
              "fecha_prometida": fecha_prometida.isoformat() if fecha_prometida else None}

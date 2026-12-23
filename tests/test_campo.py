@@ -393,3 +393,86 @@ def test_tiempos_de_trabajo_por_rpc():
     r = CD.tiempo(2, "pausar", "Juan Pérez", 9, momento=datetime(2026, 12, 17, 10, 0))
     assert r == {"abierto": False, "horas": 2.0, "tramos": 1}
     assert next(o for o in DB.tablas["ots"] if o["id"] == 2)["horas_trabajadas"] == 2.0
+
+
+# ------------------------------------------------------------------
+# Parada cargada después: desde (día y hora) – hasta (día y hora)
+# ------------------------------------------------------------------
+def _ayer_y_hoy():
+    from datetime import timedelta
+
+    from views import ui
+    ahora = ui.ahora().replace(second=0, microsecond=0)
+    fin = ahora - timedelta(hours=1)
+    return fin - timedelta(hours=20), fin
+
+
+def test_cargar_horario_de_parada_que_empezo_ayer():
+    from datetime import timedelta
+
+    from database import ots_servicio as S
+    _planta()
+    inicio, fin = _ayer_y_hoy()
+    ot = next(o for o in DB.tablas["ots"] if o["id"] == 2)
+    ok, msg = S.cargar_horario_parada(ot, inicio, fin, TECNICO)
+    assert ok, msg
+    ot = next(o for o in DB.tablas["ots"] if o["id"] == 2)
+    assert ot["horas_paro"] == 20 and not ot["maquina_parada"]
+    assert ot["fecha_inicio_parada"] == inicio.isoformat() and ot["fecha_fin_parada"] == fin.isoformat()
+    assert any("20.0 h de parada" in (e.get("texto") or "") for e in DB.tablas["ot_eventos"])
+    # errores claros
+    assert not S.cargar_horario_parada(ot, fin, inicio, TECNICO)[0]
+    assert "futuro" in S.cargar_horario_parada(ot, inicio, fin + timedelta(days=2), TECNICO)[1]
+    # sigue parada desde ayer
+    ok, _ = S.cargar_horario_parada(ot, inicio, None, TECNICO)
+    ot = next(o for o in DB.tablas["ots"] if o["id"] == 2)
+    assert ok and ot["maquina_parada"] and ot["fecha_fin_parada"] is None
+
+
+def test_celular_carga_horario_desde_hasta():
+    _planta()
+    inicio, fin = _ayer_y_hoy()
+    at = _campo(TECNICO, ["tecnico"])
+    at.session_state["campo_pantalla"] = "ot"
+    at.session_state["campo_ot_id"] = 2
+    at.run()
+    assert not at.exception, at.exception
+    k = "campo_pini_2"
+    at.date_input(key=f"{k}_ini_d").set_value(inicio.date())
+    at.time_input(key=f"{k}_ini_h").set_value(inicio.time())
+    at.date_input(key=f"{k}_fin_d").set_value(fin.date())
+    at.time_input(key=f"{k}_fin_h").set_value(fin.time())
+    at.run()
+    next(b for b in at.button if b.key == f"{k}_ok").click()
+    at.run()
+    assert not at.exception, at.exception
+    ot = next(o for o in DB.tablas["ots"] if o["id"] == 2)
+    assert ot["horas_paro"] == 20 and not ot["maquina_parada"]
+
+
+def test_cerrar_ot_con_parada_que_termino_antes():
+    _planta()
+    inicio, fin = _ayer_y_hoy()
+    ot = next(o for o in DB.tablas["ots"] if o["id"] == 2)
+    ot.update({"maquina_parada": True, "fecha_inicio_parada": inicio.isoformat()})
+    at = _campo(TECNICO, ["tecnico"])
+    at.session_state["campo_pantalla"] = "cerrar"
+    at.session_state["campo_ot_id"] = 2
+    at.run()
+    assert not at.exception, at.exception
+    at.radio(key="campo_cierre_parada_2").set_value("Otro día u hora")
+    at.run()
+    at.date_input(key="campo_cierre_pfin_2_d").set_value(fin.date())
+    at.time_input(key="campo_cierre_pfin_2_h").set_value(fin.time())
+    k = "campo_cierre_2"
+    at.text_area(key=f"{k}_sint").set_value("pierde aceite por el retén")
+    at.text_area(key=f"{k}_causa").set_value("retén endurecido por temperatura")
+    at.text_area(key=f"{k}_trab").set_value("se cambió el retén y se limpió")
+    at.selectbox(key=f"{k}_modo").set_value(DB.tablas["modos_falla"][0]["id"])
+    at.run()
+    _boton(at, "Cerrar la OT").click()
+    at.run()
+    assert not at.exception, at.exception
+    cerrada = next(o for o in DB.tablas["ots"] if o["id"] == 2)
+    assert cerrada["estado"] == "Completada" and not cerrada["maquina_parada"]
+    assert cerrada["horas_paro"] == 20 and cerrada["fecha_fin_parada"] == fin.isoformat()
