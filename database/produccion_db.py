@@ -12,11 +12,30 @@ def publicar(datos, archivo, usuario):
     supabase.table(TABLA).insert(fila_planificacion(datos, archivo, usuario)).execute()
     ultima.clear()
     historial.clear()
+    versiones.clear()
 
 
 @st.cache_data(ttl=60, show_spinner=False)
 def ultima():
     r = supabase.table(TABLA).select("*").order("id", desc=True).limit(1).execute()
+    return (r.data or [None])[0]
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def versiones():
+    """id y fecha de cada planilla publicada (para saber qué fecha tenía un pedido cuando se cargó una demora)."""
+    try:
+        return supabase.table(TABLA).select("id, creado_en").order("id").execute().data or []
+    except Exception:
+        return []
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def version(planilla_id):
+    try:
+        r = supabase.table(TABLA).select("*").eq("id", planilla_id).limit(1).execute()
+    except Exception:
+        return None
     return (r.data or [None])[0]
 
 
