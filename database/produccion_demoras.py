@@ -64,6 +64,27 @@ def afecta(d, r):
     return bool(r.get("maquina")) and norm_maquina(d.get("maquina")) == norm_maquina(r.get("maquina"))
 
 
+def produciendo(r):
+    """El pedido ya está en máquina: la planta trabaja de corrido y el fin de semana cuenta."""
+    return r.get("estado") == L.EN_PRODUCCION or (r.get("producido") or 0) > 0
+
+
+def sumar_horas(desde, horas, habiles=True):
+    """desde + horas. Con habiles=True no se cuentan sábados ni domingos (3 días desde el jueves 10:00 -> martes 10:00)."""
+    if not habiles:
+        return desde + timedelta(hours=horas)
+    t, resto = desde, float(horas)
+    while resto > 1e-9:
+        if t.weekday() >= 5:                               # sábado o domingo: sigue el lunes a las 00:00
+            t = datetime.combine(t.date() + timedelta(days=7 - t.weekday()), datetime.min.time())
+            continue
+        medianoche = datetime.combine(t.date() + timedelta(days=1), datetime.min.time())
+        paso = min(resto, (medianoche - t).total_seconds() / 3600)
+        t += timedelta(hours=paso)
+        resto -= paso
+    return t
+
+
 def fin_base(r, demoras, bases):
     """Fin del pedido en la planilla que estaba publicada cuando se cargó la primera demora que lo afecta.
     bases: {id de demora: {clave de pedido: fin}}. Sin dato, el fin actual."""
@@ -81,20 +102,22 @@ def ajuste(r, demoras, ahora, bases=None):
     cuando se cargó la demora y se suma lo que duró (o lo que lleva, si sigue abierta). Si planificación ya puso en
     la planilla una fecha igual o posterior, manda la planilla y no se suma nada (no se cuenta dos veces).
     Una demora que empieza cuando el pedido ya estaba atrasado lo corre desde ese momento.
+    Si el pedido todavía no se está produciendo, los días de demora no cuentan sábados ni domingos.
     Devuelve {horas, por_causa, fin_estimado, fin_original, demoras, riesgo} o None si no corresponde."""
     if r.get("estado") == L.TERMINADO or r.get("fin") is None:
         return None
     propias = sorted((d for d in demoras if _dt(d.get("inicio")) is not None and afecta(d, r)), key=lambda d: _dt(d["inicio"]))
     base = fin_base(r, propias, bases)
+    habiles = not produciendo(r)
     estimado, por_causa, aplicadas = base, {}, []
     for d in propias:
         inicio, h = _dt(d["inicio"]), horas_demora(d, ahora)
         if h <= 0:
             continue
         if inicio < estimado:
-            estimado += timedelta(hours=h)                 # paró mientras se producía: corre el fin
+            estimado = sumar_horas(estimado, h, habiles)    # paró antes del fin: corre el fin
         elif inicio <= ahora:
-            estimado = inicio + timedelta(hours=h)         # ya estaba atrasado y además paró la máquina
+            estimado = sumar_horas(inicio, h, habiles)      # ya estaba atrasado y además paró la máquina
         else:
             continue                                       # empieza después de que el pedido termina
         causa = d.get("causa") or "otro"

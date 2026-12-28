@@ -97,6 +97,23 @@ def test_demora_que_ya_paso_sigue_corriendo_la_fecha_hasta_que_la_planilla_cambi
     assert a["horas"] == 24 and a["fin_estimado"] == datetime(2026, 12, 24, 10, 13)
 
 
+def test_sin_produccion_no_cuentan_sabado_ni_domingo():
+    jueves = datetime(2026, 12, 24, 10, 0)
+    assert DM.sumar_horas(jueves, 72) == datetime(2026, 12, 29, 10, 0)              # jue -> mar (salta sáb. y dom.)
+    assert DM.sumar_horas(jueves, 72, habiles=False) == datetime(2026, 12, 27, 10, 0)
+    assert DM.sumar_horas(datetime(2026, 12, 26, 9, 0), 24) == datetime(2026, 12, 29, 0, 0)   # cargada en sábado
+    ahora = datetime(2026, 12, 23, 12, 0)
+    programado = L.resumen_fila(_fila(**{"Fecha planificada de inicio": "2026-12-23T18:00:00",
+                                         "Fecha planificada de fin": "2026-12-24T10:00:00"}), COLUMNAS, ahora)
+    a = DM.ajuste(programado, [_demora(inicio="2026-12-23T08:00:00", horas_estimadas=72)], ahora)
+    assert a["fin_estimado"] == datetime(2026, 12, 29, 10, 0)
+    # ya se está produciendo: la planta trabaja el fin de semana y cuentan los días corridos
+    en_maquina = L.resumen_fila(_fila(**{"Fecha planificada de inicio": "2026-12-23T06:00:00", "Fecha planificada de fin": "2026-12-24T10:00:00",
+                                         "Total KG Producido": 500}), COLUMNAS, ahora)
+    a = DM.ajuste(en_maquina, [_demora(inicio="2026-12-23T08:00:00", horas_estimadas=72)], ahora)
+    assert a["fin_estimado"] == datetime(2026, 12, 27, 10, 0)
+
+
 def test_pedido_atrasado_con_demora_nueva_se_corre_desde_la_demora():
     ahora = datetime(2026, 12, 28, 10, 0)
     r = L.resumen_fila(_fila(), COLUMNAS, ahora)                          # tenía que terminar el 22/12
@@ -296,6 +313,6 @@ def test_tarjeta_atrasada_dice_por_que_y_la_fecha_nueva_aunque_la_planilla_se_re
     at.run()
     assert not at.exception, at.exception
     textos = " ".join(m.value for m in at.markdown)
-    nuevo = L.fecha_amigable(fin + timedelta(days=5), ahora)
+    nuevo = L.fecha_amigable(DM.sumar_horas(fin, 120), ahora)              # no se estaba produciendo: sin sáb. ni dom.
     assert f"Tenía que terminar {L.fecha_amigable(fin, ahora)}, pero por mantenimiento pasó para {nuevo}" in textos, textos
     assert "5 días por mantenimiento" in textos and "consultá a planta" not in textos
