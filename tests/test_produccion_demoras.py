@@ -10,7 +10,6 @@ from database import produccion_demoras as DM
 from database import produccion_logica as L
 
 AHORA = datetime(2026, 12, 21, 13, 0)
-PUBLICADO = datetime(2026, 12, 21, 7, 0)
 COLUMNAS = ["Fecha comprometida de entrega", "Fecha planificada de inicio", "Fecha planificada de fin", "Fecha de finalización real",
             "Proceso", "FECHA DE ENVIO S/ REMISION", "N°  OC", "Codigo", "OP", "Cliente", "Referencia", "KG Solicitado",
             "Total KG Producido", "Saldo Pendiente a Producir", "KG Entregado al cliente", "Saldo Prod. disponible para entrega",
@@ -50,35 +49,77 @@ def test_resumen_trae_maquina_comprometida_y_clave():
 
 
 def test_falta_repuesto_corre_tres_dias_la_maquina():
-    a = DM.ajuste(_r(), [_demora()], PUBLICADO, AHORA)
+    a = DM.ajuste(_r(), [_demora()], AHORA)
     assert a["horas"] == 72 and a["fin_estimado"] == datetime(2026, 12, 25, 10, 13)
     assert a["riesgo"]                                         # se pasa del 24/12 comprometido
     assert DM.texto_ajuste(a) == "+3 días por mantenimiento"
 
 
 def test_demora_de_otra_maquina_o_posterior_al_fin_no_afecta():
-    assert DM.ajuste(_r(), [_demora(maquina="CIOLA")], PUBLICADO, AHORA) is None
-    assert DM.ajuste(_r(), [_demora(inicio="2026-12-23T00:00:00")], PUBLICADO, AHORA) is None
-    assert DM.ajuste(_r(Proceso="Finalizado"), [_demora()], PUBLICADO, AHORA) is None
+    assert DM.ajuste(_r(), [_demora(maquina="CIOLA")], AHORA) is None
+    assert DM.ajuste(_r(), [_demora(inicio="2026-12-23T00:00:00")], AHORA) is None
+    assert DM.ajuste(_r(Proceso="Finalizado"), [_demora()], AHORA) is None
     # demora de un pedido puntual
-    assert DM.ajuste(_r(), [_demora(pedido="op:9999")], PUBLICADO, AHORA) is None
-    assert DM.ajuste(_r(), [_demora(pedido="op:1801", maquina="otra")], PUBLICADO, AHORA)["horas"] == 72
+    assert DM.ajuste(_r(), [_demora(pedido="op:9999")], AHORA) is None
+    assert DM.ajuste(_r(), [_demora(pedido="op:1801", maquina="otra")], AHORA)["horas"] == 72
 
 
-def test_suma_causas_y_no_cuenta_lo_anterior_a_la_publicacion():
-    demoras = [_demora(), _demora(id=2, causa="materia_prima", horas_estimadas=120, inicio="2026-12-21T09:00:00"),
-               # reparada en planta antes de publicar: el planificador ya movió las fechas
-               _demora(id=3, horas_estimadas=8, inicio="2026-12-20T20:00:00", fin="2026-12-21T04:00:00")]
-    a = DM.ajuste(_r(), demoras, PUBLICADO, AHORA)
+def test_suma_causas():
+    demoras = [_demora(), _demora(id=2, causa="materia_prima", horas_estimadas=120, inicio="2026-12-21T09:00:00")]
+    a = DM.ajuste(_r(), demoras, AHORA)
     assert a["por_causa"] == {"mantenimiento": 72, "materia_prima": 120}
     assert DM.texto_ajuste(a) == "+3 días por mantenimiento · +5 días por falta de materia prima"
+    assert DM.causas_texto(a) == "mantenimiento y falta de materia prima"
 
 
 def test_demora_abierta_que_se_pasa_de_lo_estimado_cuenta_lo_real():
     d = _demora(horas_estimadas=8, inicio="2026-12-21T01:00:00")         # ya lleva 12 h
     assert DM.horas_demora(d, AHORA) == 12
-    assert DM.horas_desde(d, PUBLICADO, AHORA) == 6                       # de las 7 (publicación) a las 13
+    assert DM.ajuste(_r(), [d], AHORA)["horas"] == 12                     # y sigue sumando mientras no vuelva a producir
     assert DM.texto_horas(8) == "8 h" and DM.texto_horas(36) == "1,5 días" and DM.texto_horas(24) == "1 día"
+
+
+def test_demora_que_ya_paso_sigue_corriendo_la_fecha_hasta_que_la_planilla_cambie():
+    """La planilla se republica sola con la misma fecha: la demora no se pierde aunque ya hayan pasado sus días."""
+    ahora = datetime(2026, 12, 28, 10, 57)
+    d = _demora(horas_estimadas=48, inicio="2026-12-21T08:00:00", fin="2026-12-23T08:00:00", creado_en="2026-12-21T12:00:00")
+    bases = {1: {"op:1801": datetime(2026, 12, 22, 10, 13)}}             # fin cuando se cargó la demora
+    r = L.resumen_fila(_fila(), COLUMNAS, ahora)
+    a = DM.ajuste(r, [d], ahora, bases)
+    assert a["fin_original"] == datetime(2026, 12, 22, 10, 13) and a["fin_estimado"] == datetime(2026, 12, 24, 10, 13)
+    assert DM.texto_ajuste(a) == "+2 días por mantenimiento"
+    # Luis pone una fecha nueva en la planilla (29/12): manda la planilla y no se suma dos veces
+    nueva = L.resumen_fila(_fila(**{"Fecha planificada de fin": "2026-12-29T10:00:00"}), COLUMNAS, ahora)
+    assert DM.ajuste(nueva, [d], ahora, bases) is None
+    # corrió solo un día: falta el otro día de la demora
+    un_dia = L.resumen_fila(_fila(**{"Fecha planificada de fin": "2026-12-23T10:13:00"}), COLUMNAS, ahora)
+    a = DM.ajuste(un_dia, [d], ahora, bases)
+    assert a["horas"] == 24 and a["fin_estimado"] == datetime(2026, 12, 24, 10, 13)
+
+
+def test_sin_produccion_no_cuentan_sabado_ni_domingo():
+    jueves = datetime(2026, 12, 24, 10, 0)
+    assert DM.sumar_horas(jueves, 72) == datetime(2026, 12, 29, 10, 0)              # jue -> mar (salta sáb. y dom.)
+    assert DM.sumar_horas(jueves, 72, habiles=False) == datetime(2026, 12, 27, 10, 0)
+    assert DM.sumar_horas(datetime(2026, 12, 26, 9, 0), 24) == datetime(2026, 12, 29, 0, 0)   # cargada en sábado
+    ahora = datetime(2026, 12, 23, 12, 0)
+    programado = L.resumen_fila(_fila(**{"Fecha planificada de inicio": "2026-12-23T18:00:00",
+                                         "Fecha planificada de fin": "2026-12-24T10:00:00"}), COLUMNAS, ahora)
+    a = DM.ajuste(programado, [_demora(inicio="2026-12-23T08:00:00", horas_estimadas=72)], ahora)
+    assert a["fin_estimado"] == datetime(2026, 12, 29, 10, 0)
+    # ya se está produciendo: la planta trabaja el fin de semana y cuentan los días corridos
+    en_maquina = L.resumen_fila(_fila(**{"Fecha planificada de inicio": "2026-12-23T06:00:00", "Fecha planificada de fin": "2026-12-24T10:00:00",
+                                         "Total KG Producido": 500}), COLUMNAS, ahora)
+    a = DM.ajuste(en_maquina, [_demora(inicio="2026-12-23T08:00:00", horas_estimadas=72)], ahora)
+    assert a["fin_estimado"] == datetime(2026, 12, 27, 10, 0)
+
+
+def test_pedido_atrasado_con_demora_nueva_se_corre_desde_la_demora():
+    ahora = datetime(2026, 12, 28, 10, 0)
+    r = L.resumen_fila(_fila(), COLUMNAS, ahora)                          # tenía que terminar el 22/12
+    a = DM.ajuste(r, [_demora(inicio="2026-12-28T08:00:00", horas_estimadas=24)], ahora)
+    assert a["fin_estimado"] == datetime(2026, 12, 29, 8, 0) and a["fin_original"] == datetime(2026, 12, 22, 10, 13)
+    assert DM.ajuste(r, [_demora(inicio="2026-12-30T08:00:00")], ahora) is None     # demora futura, sin efecto todavía
 
 
 def test_entrega_parcial_saldo_y_alerta():
@@ -172,7 +213,7 @@ def test_detalle_del_pedido_y_decision_del_saldo():
         from views import produccion as V
         ahora = datetime(2026, 12, 21, 13, 0)
         r = L.resumen_fila(fila, COLUMNAS, ahora)
-        V._enriquecer([(fila, r)], datetime(2026, 12, 21, 7, 0), ahora, [], {}, DM.PARAMETROS)
+        V._enriquecer([(fila, r)], ahora, [], {}, DM.PARAMETROS)
         V.detalle_pedido(fila, r, COLUMNAS, ahora, {"nombre": "Luis"}, True)
 
     at = AppTest.from_function(app, args=(fila,), default_timeout=60)
@@ -244,3 +285,34 @@ def test_cargar_demora_desde_la_tarjeta_del_pedido():
     at.run()
     d = DB.tablas["demoras_produccion"][0]
     assert d["pedido"] == "op:1801" and d["causa"] == "materia_prima" and d["horas_estimadas"] == 120 and d["creado_por"] == "Javier"
+
+
+def test_tarjeta_atrasada_dice_por_que_y_la_fecha_nueva_aunque_la_planilla_se_republique():
+    """Caso real: pedido que tenía que terminar hace días, demora ya terminada, y la planilla subida de nuevo sola."""
+    from datetime import timedelta, timezone
+
+    from views import ui
+    ahora = ui.ahora().replace(second=0, microsecond=0)
+    fin = (ahora - timedelta(days=3)).replace(hour=19, minute=33)
+    fila = _fila(**{"Fecha planificada de inicio": (fin - timedelta(days=2)).isoformat(), "Fecha planificada de fin": fin.isoformat(),
+                    "Fecha comprometida de entrega": (ahora + timedelta(days=10)).isoformat()})
+    _publicar(fila)
+    utc = datetime.now(timezone.utc)
+    DB.tablas["produccion_planillas"][0]["creado_en"] = (utc - timedelta(days=5)).isoformat()      # la planilla de antes
+    DB.nueva_fila("produccion_planillas", {"archivo": "Plan.xlsx", "cargado_por": "Luis (automático)",   # se volvió a subir igual
+                                           "creado_en": (utc - timedelta(minutes=3)).isoformat(),
+                                           "pedidos": {"columnas": COLUMNAS, "filas": [fila]},
+                                           "desarrollos": {"columnas": [], "filas": []}})
+    DB.nueva_fila("demoras_produccion", _demora(inicio=(fin - timedelta(days=1)).isoformat(), horas_estimadas=120,
+                                                fin=(fin + timedelta(days=4)).isoformat(),
+                                                creado_en=(utc - timedelta(days=4)).isoformat()))
+    from database import produccion_db as db
+    db.versiones.clear()
+    db.version.clear()
+    at = _app(VENTAS)
+    at.run()
+    assert not at.exception, at.exception
+    textos = " ".join(m.value for m in at.markdown)
+    nuevo = L.fecha_amigable(DM.sumar_horas(fin, 120), ahora)              # no se estaba produciendo: sin sáb. ni dom.
+    assert f"Tenía que terminar {L.fecha_amigable(fin, ahora)}, pero por mantenimiento pasó para {nuevo}" in textos, textos
+    assert "5 días por mantenimiento" in textos and "consultá a planta" not in textos

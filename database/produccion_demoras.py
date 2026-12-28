@@ -2,8 +2,8 @@
 Producción para Ventas: fecha estimada con las demoras de planta, entregas por partes y saldos.
 
 - Una demora (mantenimiento o falta de materia prima) en una máquina de la planilla corre la fecha
-  planificada de fin de los pedidos pendientes de esa máquina. Solo cuenta lo que pasa DESPUÉS de la
-  publicación de la planilla: si planificación ya movió las fechas al republicar, no se suma dos veces.
+  planificada de fin de los pedidos pendientes de esa máquina, hasta que la planilla traiga una fecha nueva
+  (la planilla se republica sola: volver a subirla con la misma fecha no borra la demora).
 - Saldo pendiente de un pedido terminado: grande → pasa al siguiente pedido; chico → se da de baja.
 - Saldo listo sin retirar hace más de N días → alerta.
 
@@ -58,45 +58,86 @@ def horas_demora(d, ahora):
     return max(float(d.get("horas_estimadas") or 0), (ahora - inicio).total_seconds() / 3600)
 
 
-def horas_desde(d, desde, ahora):
-    """Parte de la demora posterior a «desde» (la publicación de la planilla)."""
-    inicio = _dt(d.get("inicio"))
-    if inicio is None:
-        return 0.0
-    fin = inicio + timedelta(hours=horas_demora(d, ahora))
-    corte = max(inicio, desde) if desde else inicio
-    return max((fin - corte).total_seconds() / 3600, 0.0)
-
-
 def afecta(d, r):
     if d.get("pedido"):
         return d["pedido"] == r.get("clave")
     return bool(r.get("maquina")) and norm_maquina(d.get("maquina")) == norm_maquina(r.get("maquina"))
 
 
-def ajuste(r, demoras, publicado_en, ahora):
+def produciendo(r):
+    """El pedido ya está en máquina: la planta trabaja de corrido y el fin de semana cuenta."""
+    return r.get("estado") == L.EN_PRODUCCION or (r.get("producido") or 0) > 0
+
+
+def sumar_horas(desde, horas, habiles=True):
+    """desde + horas. Con habiles=True no se cuentan sábados ni domingos (3 días desde el jueves 10:00 -> martes 10:00)."""
+    if not habiles:
+        return desde + timedelta(hours=horas)
+    t, resto = desde, float(horas)
+    while resto > 1e-9:
+        if t.weekday() >= 5:                               # sábado o domingo: sigue el lunes a las 00:00
+            t = datetime.combine(t.date() + timedelta(days=7 - t.weekday()), datetime.min.time())
+            continue
+        medianoche = datetime.combine(t.date() + timedelta(days=1), datetime.min.time())
+        paso = min(resto, (medianoche - t).total_seconds() / 3600)
+        t += timedelta(hours=paso)
+        resto -= paso
+    return t
+
+
+def fin_base(r, demoras, bases):
+    """Fin del pedido en la planilla que estaba publicada cuando se cargó la primera demora que lo afecta.
+    bases: {id de demora: {clave de pedido: fin}}. Sin dato, el fin actual."""
+    for d in sorted(demoras, key=lambda x: str(x.get("creado_en") or "")):
+        fin = (bases or {}).get(d.get("id"), {}).get(r.get("clave"))
+        if fin is not None:
+            return fin
+    return r["fin"]
+
+
+def ajuste(r, demoras, ahora, bases=None):
     """Fecha estimada de fin del pedido con las demoras de su máquina (o del pedido).
-    Devuelve {horas, por_causa {causa: horas}, fin_estimado, demoras, riesgo} o None si no corresponde."""
+
+    La demora corre la fecha MIENTRAS la planilla no traiga una fecha nueva: se parte del fin que tenía el pedido
+    cuando se cargó la demora y se suma lo que duró (o lo que lleva, si sigue abierta). Si planificación ya puso en
+    la planilla una fecha igual o posterior, manda la planilla y no se suma nada (no se cuenta dos veces).
+    Una demora que empieza cuando el pedido ya estaba atrasado lo corre desde ese momento.
+    Si el pedido todavía no se está produciendo, los días de demora no cuentan sábados ni domingos.
+    Devuelve {horas, por_causa, fin_estimado, fin_original, demoras, riesgo} o None si no corresponde."""
     if r.get("estado") == L.TERMINADO or r.get("fin") is None:
         return None
-    desde = _dt(publicado_en)
-    total, por_causa, aplicadas = 0.0, {}, []
-    for d in demoras:
-        inicio = _dt(d.get("inicio"))
-        if inicio is None or not afecta(d, r) or inicio >= r["fin"]:
-            continue                                   # empezó después del fin planificado: no lo corre
-        h = horas_desde(d, desde, ahora)
+    propias = sorted((d for d in demoras if _dt(d.get("inicio")) is not None and afecta(d, r)), key=lambda d: _dt(d["inicio"]))
+    base = fin_base(r, propias, bases)
+    habiles = not produciendo(r)
+    estimado, por_causa, aplicadas = base, {}, []
+    for d in propias:
+        inicio, h = _dt(d["inicio"]), horas_demora(d, ahora)
         if h <= 0:
             continue
-        total += h
-        por_causa[d.get("causa") or "otro"] = por_causa.get(d.get("causa") or "otro", 0.0) + h
+        if inicio < estimado:
+            estimado = sumar_horas(estimado, h, habiles)    # paró antes del fin: corre el fin
+        elif inicio <= ahora:
+            estimado = sumar_horas(inicio, h, habiles)      # ya estaba atrasado y además paró la máquina
+        else:
+            continue                                       # empieza después de que el pedido termina
+        causa = d.get("causa") or "otro"
+        por_causa[causa] = por_causa.get(causa, 0.0) + h
         aplicadas.append({**d, "horas_aplicadas": round(h, 1), "abierta": not d.get("fin")})
-    if not aplicadas:
-        return None
-    fin_estimado = r["fin"] + timedelta(hours=total)
+    extra = (estimado - r["fin"]).total_seconds() / 3600
+    if not aplicadas or extra < 0.1:
+        return None                                        # sin demoras, o la planilla ya trae la fecha nueva
+    total = sum(por_causa.values())
+    if total > extra:                                      # planificación ya absorbió una parte
+        por_causa = {c: h * extra / total for c, h in por_causa.items()}
     comprometida = r.get("comprometida")
-    return {"horas": round(total, 1), "por_causa": por_causa, "fin_estimado": fin_estimado, "demoras": aplicadas,
-            "riesgo": bool(comprometida and fin_estimado.date() > comprometida.date())}
+    return {"horas": round(extra, 1), "por_causa": por_causa, "fin_estimado": estimado, "fin_original": base,
+            "demoras": aplicadas, "riesgo": bool(comprometida and estimado.date() > comprometida.date())}
+
+
+def causas_texto(a):
+    """«mantenimiento» · «mantenimiento y falta de materia prima»."""
+    n = [CAUSAS.get(c, c).lower() for c in a["por_causa"]]
+    return " y ".join([", ".join(n[:-1]), n[-1]]) if len(n) > 1 else (n[0] if n else "")
 
 
 def dias_planificados(r):

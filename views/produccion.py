@@ -115,11 +115,38 @@ def _local(valor):
 # ----------------------------------------------------------------
 # Vista (Ventas)
 # ----------------------------------------------------------------
-def _enriquecer(filas, publicado_en, ahora, demoras, saldos, parametros):
+def _fines_de_planilla(pub, ahora):
+    fines = {}
+    for h in L.HOJAS:
+        hoja = (pub or {}).get(h) or {"columnas": [], "filas": []}
+        for f in hoja["filas"]:
+            r = L.resumen_fila(f, hoja["columnas"], ahora)
+            if r.get("clave") and r.get("fin") is not None:
+                fines[r["clave"]] = r["fin"]
+    return fines
+
+
+def _bases(demoras, ahora):
+    """{id de demora: {clave de pedido: fin}} según la planilla publicada cuando se cargó cada demora."""
+    versiones = [(v["id"], _local(v.get("creado_en"))) for v in db.versiones() if v.get("creado_en")]
+    salida, cache = {}, {}
+    for d in demoras:
+        creada = _local(d.get("creado_en"))
+        previas = [vid for vid, cuando in versiones if cuando and creada and cuando <= creada]
+        if d.get("id") is None or not previas:
+            continue
+        vid = max(previas)
+        if vid not in cache:
+            cache[vid] = _fines_de_planilla(db.version(vid), ahora)
+        salida[d["id"]] = cache[vid]
+    return salida
+
+
+def _enriquecer(filas, ahora, demoras, saldos, parametros, bases=None):
     """Agrega a cada resumen la fecha estimada, entrega parcial, saldo y alertas."""
     resumenes = [r for _, r in filas]
     for _, r in filas:
-        a = DM.ajuste(r, demoras, publicado_en, ahora)
+        a = DM.ajuste(r, demoras, ahora, bases)
         r["ajuste"] = a
         r["demorado"] = False
         if a and r["estado"] == L.ATRASADO and ahora <= a["fin_estimado"]:
@@ -161,7 +188,7 @@ def _ver(usuario=None, puede_cargar=False):
         if not filas:
             ui.estado_vacio("Esta hoja no tiene filas en la planilla publicada.")
             return
-        _enriquecer(filas, publicado_en, ahora, demoras, saldos, parametros)
+        _enriquecer(filas, ahora, demoras, saldos, parametros, _bases(demoras, ahora) if demoras else {})
 
         en_curso = [r for _, r in filas if r["estado"] != L.TERMINADO]
         m = st.columns(2)
@@ -229,16 +256,24 @@ def _alertas(r):
 
 def _linea_fecha(r, ahora):
     a = r.get("ajuste")
+    f = lambda d: L.fecha_amigable(d, ahora)
+    if a:
+        motivo = DM.causas_texto(a)
+        if r["estado"] == L.ATRASADO:                     # ni con la demora llegó
+            return (f":red[**Tenía que terminar {f(a['fin_original'])}; por {motivo} pasó para {f(a['fin_estimado'])} "
+                    "y todavía no terminó: consultá a planta**]")
+        if r.get("demorado") or a["fin_original"] < ahora:
+            return f":orange[**Tenía que terminar {f(a['fin_original'])}, pero por {motivo} pasó para {f(a['fin_estimado'])}**]"
+        if r["estado"] == L.PROGRAMADO:
+            return (f":blue[**Empieza {f(r['inicio'])} · listo {f(a['fin_estimado'])}**] "
+                    f":gray[(era {f(a['fin_original'])}; se corrió por {motivo})]")
+        return f":orange[**Termina {f(a['fin_estimado'])}**] :gray[(era {f(a['fin_original'])}; se corrió por {motivo})]"
     if r["estado"] == L.EN_PRODUCCION:
-        if a:
-            return f":orange[**Termina {L.fecha_amigable(a['fin_estimado'], ahora)}**] :gray[(planificado {L.fecha_amigable(r['fin'], ahora)})]"
-        return f":orange[**Termina {L.fecha_amigable(r['fin'], ahora)}**]"
+        return f":orange[**Termina {f(r['fin'])}**]"
     if r["estado"] == L.PROGRAMADO:
-        fin = a["fin_estimado"] if a else r["fin"]
-        return (f":blue[**Empieza {L.fecha_amigable(r['inicio'], ahora)} · listo {L.fecha_amigable(fin, ahora)}**]"
-                + (f" :gray[(planificado {L.fecha_amigable(r['fin'], ahora)})]" if a else ""))
+        return f":blue[**Empieza {f(r['inicio'])} · listo {f(r['fin'])}**]"
     if r["estado"] == L.ATRASADO:
-        return f":red[**Tenía que terminar {L.fecha_amigable(r['fin'], ahora)}: consultá a planta**]"
+        return f":red[**Tenía que terminar {f(r['fin'])}: consultá a planta**]"
     if r["estado"] == L.TERMINADO and r.get("disponible"):
         return f":green[**Listo para retirar {L.kg(r['disponible'])}**]"
     return None
@@ -286,7 +321,7 @@ def detalle_pedido(fila, r, columnas, ahora, usuario=None, puede_cargar=False):
     st.markdown("**Fechas**")
     c = st.columns(3)
     _dato(c[0], "Inicio planificado", L.fecha_amigable(r["inicio"], ahora))
-    _dato(c[1], "Fin planificado", L.fecha_amigable(r["fin"], ahora))
+    _dato(c[1], "Fin planificado", L.fecha_amigable(a["fin_original"] if a else r["fin"], ahora))
     dias = DM.dias_planificados(r)
     _dato(c[2], "Días planificados", f"{dias:g}".replace(".", ",") if dias is not None else "—")
     c = st.columns(3)
@@ -467,7 +502,7 @@ def _formulario_demora(usuario, k, tipos, maquinas, pendientes, publicado_en, ah
     if (maquina or pedido) and horas > 0:
         simulada = {"maquina": maquina or "", "causa": tipo["causa"], "horas_estimadas": horas, "inicio": inicio.isoformat(),
                     "pedido": pedido}
-        afectados = [(r, DM.ajuste(r, [simulada], publicado_en, ahora)) for r in pendientes]
+        afectados = [(r, DM.ajuste(r, [simulada], ahora)) for r in pendientes]
         afectados = [(r, a) for r, a in afectados if a]
         if afectados:
             st.caption(f"Corre {len(afectados)} pedido(s) {DM.texto_horas(horas)}:")
